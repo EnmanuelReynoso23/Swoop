@@ -1,0 +1,38 @@
+[package]
+name = "swoop-desktop"
+description = "Swoop desktop app: a command bar, a live overlay and a tray icon."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "swoop-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+swoop-core.workspace = true
+swoop-providers.workspace = true
+swoop-runtime.workspace = true
+tauri = { version = "2.13", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-single-instance = "2.5"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+open.workspace = true
+sys-locale = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
+[features]
+# Serve the built web frontend from the binary instead of the Vite dev server.
+# `npm run tauri build` turns this on; for a plain cargo build, pass it yourself.
+custom-protocol = ["tauri/custom-protocol"]

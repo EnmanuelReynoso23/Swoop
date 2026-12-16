@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev libssl-dev libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
+            libpipewire-0.3-dev libgbm-dev libegl-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Web frontend
+        working-directory: apps/desktop
+        run: npm ci && npm run build
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --features swoop-desktop/custom-protocol -- -D warnings
+
+  build:
+    name: Test and build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev libssl-dev libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
+            libpipewire-0.3-dev libgbm-dev libegl-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Unit tests
+        run: cargo test --workspace --exclude swoop-desktop
+      - name: Web frontend
+        working-directory: apps/desktop
+        run: npm ci && npm run build
+      - name: Desktop app
+        run: cargo build -p swoop-desktop --features custom-protocol
+
+  e2e:
+    name: End-to-end (Linux, virtual display)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev libssl-dev libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
+            libpipewire-0.3-dev libgbm-dev libegl-dev \
+            xvfb x11-utils xdotool imagemagick xcompmgr bc python3-tk python3-pil
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Command line
+        run: tests/e2e/run.sh
+        env:
+          PYTHON: /usr/bin/python3
+      - name: Desktop app (status window)
+        run: tests/e2e/desktop.sh
+        env:
+          PYTHON: /usr/bin/python3
+      - name: Desktop app (see-through overlay)
+        run: tests/e2e/desktop.sh
+        env:
+          PYTHON: /usr/bin/python3
+          OVERLAY: full

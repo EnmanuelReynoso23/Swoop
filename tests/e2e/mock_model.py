@@ -8,6 +8,8 @@ Scenarios (pass with --scenario):
   click_and_type  click the red button, click the field, type, press Enter, then done
   long_wait       ask to wait 20 s (used to test Esc Esc)
   takeover        wait 1.5 s, then click the red button (the test moves the mouse meanwhile)
+  teach           circle the button, point at the field, explain, then a sensitive click
+  auto            picks long_wait ("wait"), teach ("show me") or click_and_type
 """
 
 import argparse
@@ -27,18 +29,28 @@ args = parser.parse_args()
 
 
 def find_color(img: Image.Image, match) -> tuple[float, float] | None:
-    small = img.convert("RGB")
-    w, h = small.size
-    px = small.load()
-    xs, ys = [], []
-    for y in range(0, h, 2):
-        for x in range(0, w, 2):
-            if match(px[x, y]):
-                xs.append(x)
-                ys.append(y)
-    if len(xs) < 20:
+    """Center of the largest patch of a color (like a model, ignore small look-alikes)."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    px = rgb.load()
+    step = 2
+    cells = {(x, y) for y in range(0, h, step) for x in range(0, w, step) if match(px[x, y])}
+    best: list[tuple[int, int]] = []
+    while cells:
+        stack = [cells.pop()]
+        blob = []
+        while stack:
+            x, y = stack.pop()
+            blob.append((x, y))
+            for n in ((x + step, y), (x - step, y), (x, y + step), (x, y - step)):
+                if n in cells:
+                    cells.remove(n)
+                    stack.append(n)
+        if len(blob) > len(best):
+            best = blob
+    if len(best) < 20:
         return None
-    return sum(xs) / len(xs), sum(ys) / len(ys)
+    return sum(p[0] for p in best) / len(best), sum(p[1] for p in best) / len(best)
 
 
 def is_red(p):
@@ -62,13 +74,48 @@ def last_image(messages):
 
 def plan(messages):
     """Return the tool calls for this turn as (name, args) pairs."""
-    tool_turns = sum(1 for m in messages if m.get("role") == "assistant")
+    # Swoop keeps the conversation across tasks: count only this task's turns, i.e.
+    # replies after the last instruction (a user message that isn't the screenshot
+    # Swoop sends after running tools).
+    def is_instruction(m):
+        if m.get("role") != "user":
+            return False
+        content = m.get("content")
+        texts = [content] if isinstance(content, str) else [
+            p.get("text", "") for p in content if p.get("type") == "text"]
+        return not any(t.startswith("Screen after your actions") for t in texts)
+
+    start = 0
+    for i, m in enumerate(messages):
+        if is_instruction(m):
+            start = i
+    tool_turns = sum(1 for m in messages[start:] if m.get("role") == "assistant")
     img = last_image(messages)
-    if args.scenario == "long_wait":
+    scenario = args.scenario
+    if scenario == "auto":
+        content = messages[start].get("content")
+        text = content if isinstance(content, str) else " ".join(
+            p.get("text", "") for p in content if p.get("type") == "text")
+        low = text.lower()
+        scenario = ("long_wait" if "wait" in low else
+                    "teach" if "show me" in low else "click_and_type")
+    if scenario == "teach":
+        if tool_turns == 0:
+            red, yellow = find_color(img, is_red), find_color(img, is_yellow)
+            r = (round(red[0]), round(red[1]))
+            y = (round(yellow[0]), round(yellow[1]))
+            return [
+                ("annotate", {"shape": "circle", "x": r[0], "y": r[1], "x2": r[0] + 75, "y2": r[1], "text": "This button"}),
+                ("annotate", {"shape": "arrow", "x": y[0] - 160, "y": y[1] - 110, "x2": y[0] - 20, "y2": y[1] - 10, "text": "Type here"}),
+                ("say", {"text": "The red button sends the form. I'll press it for you."}),
+                ("click", {"x": r[0], "y": r[1], "sensitive": True}),
+            ]
+        return [("done", {"summary": "showed and pressed the button"})]
+    if scenario == "long_wait":
         if tool_turns == 0:
             return [("wait", {"seconds": 20})]
         return [("done", {"summary": "waited"})]
-    if args.scenario == "takeover":
+    if scenario == "takeover":
         if tool_turns == 0:
             red = find_color(img, is_red)
             return [("wait", {"seconds": 1.5}), ("click", {"x": round(red[0]), "y": round(red[1])})]

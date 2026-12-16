@@ -1,1 +1,160 @@
-# Swoop
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/128x128.png" width="96" alt="Swoop logo">
+</p>
+
+<h1 align="center">Swoop</h1>
+
+<p align="center">
+  <b>Tell your computer what to do, and watch it happen.</b><br>
+  An open-source, real-time computer-use agent for Windows, macOS and Linux.<br>
+  Works with any AI model, in the cloud or running on your own computer.
+</p>
+
+<p align="center"><a href="README.es.md">Leer en español</a></p>
+
+---
+
+Swoop sees your screen, moves your mouse and types on your keyboard to get things
+done, while you watch. Press a shortcut, type what you want ("rename these files by
+date", "find the cheapest flight to Lima next Friday", "show me where the export
+setting is"), and Swoop starts acting right away. You can correct it mid-task, take
+over by moving the mouse, or stop it instantly.
+
+Closed agents like this exist, but they run on one operating system, need one paid
+plan and are blocked in some countries. Swoop is free software for everyone: every
+platform, every model, no region locks.
+
+## What it does today
+
+- **Command bar** on a global shortcut (`Ctrl+Shift+Space`, `⌘⇧Space` on macOS). The
+  same shortcut stops Swoop while it works.
+- **Acts as the model writes.** Each action runs the moment the model finishes
+  writing it, not after the whole reply. Several actions per turn (click, type,
+  Enter) are encouraged.
+- **Continuous screen capture** in memory. After acting, Swoop waits until the screen
+  *settles* (two near-identical frames) instead of sleeping a fixed time, so fast
+  apps stay fast and slow apps get the time they need.
+- **Live overlay** that shows where Swoop is about to click, circles, arrows, boxes and
+  notes it draws to teach you, what it says, and a Stop button. Colors are yours to
+  choose. It lets your clicks through, and on macOS and Windows it is hidden from
+  screen capture so the model never sees it.
+- **You are in charge.** Move the mouse and Swoop pauses at once; it resumes when you
+  stop. `Esc Esc`, the Stop button or the shortcut stop it.
+- **Safety first.** Destructive commands (`rm -rf /`, `curl … | sh`, formatting disks)
+  are blocked. Risky ones, and anything the model flags as hard to undo (sending,
+  paying, deleting), get a countdown you can cancel, or wait for your approval.
+  Text on screen is treated as data, never as instructions.
+- **Private.** Screenshots stay in memory and are never written to disk. API keys
+  live in your system keychain, never in a config file. Run a local model and nothing
+  leaves your computer.
+- **Any model.** Claude, GPT, Gemini, everything on OpenRouter, and local models with
+  Ollama, LM Studio or vLLM.
+
+## Connect an AI
+
+| Provider | How to connect | Default model |
+| --- | --- | --- |
+| `anthropic` (Claude) | API key | `claude-sonnet-5-5` |
+| `openai` | API key | `gpt-6.1-terra` |
+| `gemini` | API key (free tier in Google AI Studio) | `gemini-3.8-flash` |
+| `openrouter` | **Sign in with your OpenRouter account** (OAuth) or API key: one account for Claude, GPT, Gemini, Llama, Qwen… | choose one |
+| `ollama` | Nothing: local and free | `qwen3-vl:8b` |
+| `lmstudio`, `vllm`, `custom` | Any OpenAI-compatible server | choose one |
+
+Swoop only uses each company's official sign-in methods. "Sign in with ChatGPT" and
+signing in with Google are planned once they can be offered within those companies'
+terms. Claude is used with an API key or through OpenRouter: Anthropic does not
+allow subscription logins in third-party apps.
+
+## Get started
+
+Swoop is new. There are no installers yet, so build it from source. You need
+[Rust](https://rustup.rs) 1.85+ and, for the desktop app, [Node.js](https://nodejs.org) 20+.
+
+**Linux** also needs a few system libraries (Debian/Ubuntu names):
+
+```bash
+sudo apt install pkg-config clang libclang-dev libssl-dev libdbus-1-dev \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+  libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
+  libpipewire-0.3-dev libgbm-dev libegl-dev
+```
+
+### Desktop app
+
+```bash
+cd apps/desktop
+npm install
+npm run tauri dev        # or: npm run tauri build  (creates an installer)
+```
+
+On first launch Swoop opens its settings so you can connect an AI. After that, press
+the shortcut, type, press Enter.
+
+### Command line
+
+```bash
+cargo build --release -p swoop-cli
+./target/release/swoop key anthropic                 # store a key in the keychain
+./target/release/swoop doctor                        # check capture, input, model
+./target/release/swoop "open the calculator and compute 17% of 2380"
+./target/release/swoop -p ollama                     # interactive, with a local model
+./target/release/swoop login openrouter              # sign in instead of a key
+./target/release/swoop --dry-run "tidy my desktop"   # see the plan, touch nothing
+```
+
+Settings live in a `config.toml` (`swoop config` shows where). Environment variables
+override it: `SWOOP_PROVIDER`, `SWOOP_MODEL`, `SWOOP_BASE_URL`, `SWOOP_LANGUAGE`,
+`SWOOP_SAFETY`, `SWOOP_CONFIRM`, `SWOOP_MOUSE_SPEED`.
+
+## Platform notes
+
+- **macOS:** allow Swoop in *System Settings › Privacy & Security* under **Screen
+  Recording** and **Accessibility**.
+- **Windows:** Windows does not let a normal app control apps running as
+  administrator. Run Swoop as administrator for those.
+- **Linux:** X11 works fully. Wayland is experimental (capture through PipeWire,
+  input through libei). The overlay cannot be hidden from screen capture on Linux, so
+  the model is told to ignore Swoop's own panel. Without a compositing window
+  manager, the overlay becomes a small status window.
+
+## Status
+
+This is the first version (phase 1 of the [roadmap](#roadmap)). The agent loop,
+providers, safety rules, CLI and desktop app are tested on Linux, including
+end-to-end tests that type into the real command bar and check that another app was
+really clicked. macOS and Windows build in CI but have not yet been tried on real
+machines: reports are very welcome.
+
+## Testing
+
+```bash
+cargo test                                  # 70+ unit tests, no screen needed
+tests/e2e/run.sh                            # CLI on a virtual screen (Linux, Xvfb)
+tests/e2e/desktop.sh                        # desktop app on a virtual screen
+OVERLAY=full tests/e2e/desktop.sh           # same, with the see-through overlay
+```
+
+The end-to-end tests start a virtual display, an app with a button at a random
+position, and a stand-in model that really looks at Swoop's screenshots to find it.
+
+## Roadmap
+
+1. **Works end to end** (this release): text commands, streaming actions, overlay,
+   takeover, confirmations, safety rules, keychain, OpenRouter sign-in.
+2. **Voice and teaching:** talk to Swoop with live transcription and barge-in, richer
+   "show me how" mode, permission onboarding, more sign-in options.
+3. **Speed:** accessibility-tree grounding (click elements, not pixels), changed-region
+   crops, realtime voice+video models, a public see-to-click latency benchmark.
+4. **For everyone:** an AI safety monitor and prompt-injection test suite, OSWorld
+   results, signed installers with auto-update, more languages.
+
+## Contributing
+
+Contributions of every size are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md)
+and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your
+option.

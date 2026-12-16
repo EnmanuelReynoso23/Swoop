@@ -1,6 +1,25 @@
 [workspace]
 resolver = "2"
-members = ["crates/swoop-core", "crates/swoop-providers", "crates/swoop-capture", "crates/swoop-input", "crates/swoop-safety", "crates/swoop-runtime", "apps/cli"]
+members = [
+    "crates/swoop-core",
+    "crates/swoop-providers",
+    "crates/swoop-capture",
+    "crates/swoop-input",
+    "crates/swoop-safety",
+    "crates/swoop-runtime",
+    "apps/cli",
+    "apps/desktop/src-tauri",
+]
+# The desktop app needs its web frontend built first (see apps/desktop/README.md).
+default-members = [
+    "crates/swoop-core",
+    "crates/swoop-providers",
+    "crates/swoop-capture",
+    "crates/swoop-input",
+    "crates/swoop-safety",
+    "crates/swoop-runtime",
+    "apps/cli",
+]
 
 [workspace.package]
 version = "0.1.0"

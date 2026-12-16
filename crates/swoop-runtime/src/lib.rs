@@ -83,6 +83,8 @@ pub struct Runtime {
     /// Problems that did not prevent starting (e.g. no takeover monitor).
     pub warnings: Vec<String>,
     pub model_id: String,
+    /// The captured monitor, in the coordinates the mouse uses (for overlays).
+    pub monitor: Option<swoop_core::Rect>,
     _monitor: Option<MonitorHandle>,
 }
 
@@ -119,7 +121,7 @@ impl Runtime {
     /// Start with the real screen. Must be called inside a multi-threaded Tokio runtime.
     pub fn start(settings: &Settings, ui: Arc<dyn Ui>, mode: Mode) -> Result<Runtime, String> {
         let factory = XcapGrabber::factory(settings.monitor);
-        CaptureScreen::probe(&factory).map_err(|e| {
+        let rect = CaptureScreen::probe(&factory).map_err(|e| {
             format!(
                 "cannot capture the screen: {e}.{}",
                 if cfg!(target_os = "macos") {
@@ -131,7 +133,9 @@ impl Runtime {
         })?;
         let screen: Arc<dyn Screen> =
             Arc::new(CaptureScreen::new(capture_config(settings), factory));
-        Self::start_with_screen(settings, ui, mode, screen)
+        let mut rt = Self::start_with_screen(settings, ui, mode, screen)?;
+        rt.monitor = Some(rect);
+        Ok(rt)
     }
 
     /// Start with any screen source (used by tests and the dry-run demo).
@@ -230,6 +234,7 @@ impl Runtime {
             },
             warnings,
             model_id,
+            monitor: None,
             _monitor: monitor,
         })
     }
