@@ -1,0 +1,12 @@
+[package]
+name = "swoop-safety"
+description = "Safety policy for Swoop: blocks destructive commands and asks for review before irreversible actions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+swoop-core.workspace = true
+regex.workspace = true

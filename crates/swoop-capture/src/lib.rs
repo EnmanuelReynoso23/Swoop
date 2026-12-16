@@ -1,0 +1,538 @@
+//! # swoop-capture
+//!
+//! Continuous screen capture. Instead of the classic "act, then ask for a screenshot"
+//! loop, a background thread keeps capturing the screen while a task runs, so:
+//!
+//! * a fresh frame is ready the moment the model needs one, and
+//! * after an action, Swoop knows when the screen has **settled** (two consecutive
+//!   frames nearly identical) instead of sleeping a fixed time. Fast apps settle in
+//!   about 150 ms; slow pages get up to the timeout.
+//!
+//! Frames stay in memory only. They are downscaled and JPEG-encoded just before
+//! being sent, and never written to disk.
+
+use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, RgbaImage};
+use swoop_core::{Frame, Rect, Screen};
+
+pub const THUMB_W: u32 = 96;
+pub const THUMB_H: u32 = 54;
+
+/// Something that can capture the screen. Created on the capture thread.
+pub trait Grabber {
+    fn grab(&mut self) -> Result<(RgbaImage, Rect), String>;
+}
+
+/// Builds a [`Grabber`] on the capture thread (platform capture handles are often not `Send`).
+pub type GrabberFactory = Arc<dyn Fn() -> Result<Box<dyn Grabber>, String> + Send + Sync>;
+
+/// Captures one monitor with `xcap` (macOS, Windows, Linux X11/Wayland).
+pub struct XcapGrabber {
+    monitor: xcap::Monitor,
+}
+
+impl XcapGrabber {
+    /// `index`: position in the monitor list; `None` = the primary monitor.
+    pub fn new(index: Option<usize>) -> Result<Self, String> {
+        let monitors = xcap::Monitor::all().map_err(|e| format!("cannot list monitors: {e}"))?;
+        if monitors.is_empty() {
+            return Err("no monitors found".into());
+        }
+        let monitor = match index {
+            Some(i) => monitors
+                .into_iter()
+                .nth(i)
+                .ok_or_else(|| format!("no monitor #{i}"))?,
+            None => {
+                let primary = monitors
+                    .iter()
+                    .position(|m| m.is_primary().unwrap_or(false))
+                    .unwrap_or(0);
+                monitors.into_iter().nth(primary).expect("non-empty")
+            }
+        };
+        Ok(Self { monitor })
+    }
+
+    pub fn factory(index: Option<usize>) -> GrabberFactory {
+        Arc::new(move || Ok(Box::new(XcapGrabber::new(index)?) as Box<dyn Grabber>))
+    }
+}
+
+impl Grabber for XcapGrabber {
+    fn grab(&mut self) -> Result<(RgbaImage, Rect), String> {
+        let m = &self.monitor;
+        let rect = Rect {
+            x: m.x().map_err(|e| e.to_string())?,
+            y: m.y().map_err(|e| e.to_string())?,
+            width: m.width().map_err(|e| e.to_string())?,
+            height: m.height().map_err(|e| e.to_string())?,
+        };
+        let img = m
+            .capture_image()
+            .map_err(|e| format!("capture failed: {e}"))?;
+        Ok((img, rect))
+    }
+}
+
+/// A raw capture, before downscaling and encoding.
+#[derive(Clone)]
+struct Raw {
+    seq: u64,
+    at: Instant,
+    image: Arc<RgbaImage>,
+    monitor: Rect,
+    thumb: Arc<Vec<u8>>,
+}
+
+/// A tiny grayscale fingerprint used to detect change cheaply.
+pub fn thumbnail(img: &RgbaImage) -> Vec<u8> {
+    let (w, h) = img.dimensions();
+    let mut out = Vec::with_capacity((THUMB_W * THUMB_H) as usize);
+    if w == 0 || h == 0 {
+        return vec![0; (THUMB_W * THUMB_H) as usize];
+    }
+    for ty in 0..THUMB_H {
+        for tx in 0..THUMB_W {
+            // Average 4 samples inside each cell.
+            let mut sum = 0u32;
+            for (fx, fy) in [(1u64, 1u64), (3, 1), (1, 3), (3, 3)] {
+                let x = ((tx as u64 * 4 + fx) * w as u64 / (THUMB_W as u64 * 4)).min(w as u64 - 1)
+                    as u32;
+                let y = ((ty as u64 * 4 + fy) * h as u64 / (THUMB_H as u64 * 4)).min(h as u64 - 1)
+                    as u32;
+                let p = img.get_pixel(x, y).0;
+                sum += (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+            }
+            out.push((sum / 4) as u8);
+        }
+    }
+    out
+}
+
+/// Mean absolute difference (0–255) between two thumbnails.
+pub fn diff(a: &[u8], b: &[u8]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 255.0;
+    }
+    let total: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (*x as i16 - *y as i16).unsigned_abs() as u64)
+        .sum();
+    total as f64 / a.len() as f64
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureConfig {
+    pub fps: f64,
+    pub max_width: u32,
+    pub jpeg_quality: u8,
+    /// Mean thumbnail difference below which two frames count as "the same".
+    pub settle_threshold: f64,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            fps: 12.0,
+            max_width: 1280,
+            jpeg_quality: 70,
+            settle_threshold: 0.8,
+        }
+    }
+}
+
+struct Shared {
+    latest: Mutex<Option<Raw>>,
+    new_frame: Condvar,
+    active: AtomicBool,
+    stop: AtomicBool,
+    wake: Condvar,
+    wake_lock: Mutex<()>,
+    seq: AtomicU64,
+    last_error: Mutex<Option<String>>,
+}
+
+/// The continuous capturer. Implements [`swoop_core::Screen`].
+pub struct CaptureScreen {
+    cfg: CaptureConfig,
+    shared: Arc<Shared>,
+    factory: GrabberFactory,
+    thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl CaptureScreen {
+    pub fn new(cfg: CaptureConfig, factory: GrabberFactory) -> Self {
+        let shared = Arc::new(Shared {
+            latest: Mutex::new(None),
+            new_frame: Condvar::new(),
+            active: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            wake: Condvar::new(),
+            wake_lock: Mutex::new(()),
+            seq: AtomicU64::new(0),
+            last_error: Mutex::new(None),
+        });
+        let screen = Self {
+            cfg,
+            shared,
+            factory,
+            thread: Mutex::new(None),
+        };
+        screen.spawn();
+        screen
+    }
+
+    /// Check that capture works at all (permissions, display). Captures one frame.
+    pub fn probe(factory: &GrabberFactory) -> Result<Rect, String> {
+        let mut g = factory()?;
+        g.grab().map(|(_, r)| r)
+    }
+
+    fn interval(&self) -> Duration {
+        Duration::from_secs_f64(1.0 / self.cfg.fps.clamp(0.5, 60.0))
+    }
+
+    fn spawn(&self) {
+        let shared = self.shared.clone();
+        let factory = self.factory.clone();
+        let interval = self.interval();
+        let handle = thread::Builder::new()
+            .name("swoop-capture".into())
+            .spawn(move || {
+                let mut grabber: Option<Box<dyn Grabber>> = None;
+                while !shared.stop.load(Ordering::SeqCst) {
+                    if !shared.active.load(Ordering::SeqCst) {
+                        let guard = shared.wake_lock.lock().unwrap();
+                        let _ = shared
+                            .wake
+                            .wait_timeout(guard, Duration::from_millis(250))
+                            .unwrap();
+                        continue;
+                    }
+                    let started = Instant::now();
+                    if grabber.is_none() {
+                        match factory() {
+                            Ok(g) => grabber = Some(g),
+                            Err(e) => {
+                                *shared.last_error.lock().unwrap() = Some(e);
+                                thread::sleep(Duration::from_millis(500));
+                                continue;
+                            }
+                        }
+                    }
+                    match grabber.as_mut().expect("set above").grab() {
+                        Ok((img, monitor)) => {
+                            let raw = Raw {
+                                seq: shared.seq.fetch_add(1, Ordering::SeqCst) + 1,
+                                at: Instant::now(),
+                                thumb: Arc::new(thumbnail(&img)),
+                                image: Arc::new(img),
+                                monitor,
+                            };
+                            *shared.latest.lock().unwrap() = Some(raw);
+                            shared.new_frame.notify_all();
+                            *shared.last_error.lock().unwrap() = None;
+                        }
+                        Err(e) => {
+                            tracing::warn!("capture error: {e}");
+                            *shared.last_error.lock().unwrap() = Some(e);
+                            grabber = None; // monitor layout may have changed
+                        }
+                    }
+                    if let Some(rest) = interval.checked_sub(started.elapsed()) {
+                        thread::sleep(rest);
+                    }
+                }
+            })
+            .expect("spawn capture thread");
+        *self.thread.lock().unwrap() = Some(handle);
+    }
+
+    /// Wait for a frame captured after `after`, up to `timeout`.
+    fn wait_newer(&self, after: Instant, timeout: Duration) -> Result<Raw, String> {
+        let deadline = Instant::now() + timeout;
+        let mut latest = self.shared.latest.lock().unwrap();
+        loop {
+            if let Some(raw) = latest.as_ref() {
+                if raw.at > after {
+                    return Ok(raw.clone());
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            latest = self
+                .shared
+                .new_frame
+                .wait_timeout(latest, deadline - now)
+                .unwrap()
+                .0;
+        }
+        drop(latest);
+        // The thread is not producing (inactive or failing): grab directly.
+        self.grab_now()
+    }
+
+    fn grab_now(&self) -> Result<Raw, String> {
+        if let Some(e) = self.shared.last_error.lock().unwrap().clone() {
+            if !self.shared.active.load(Ordering::SeqCst) {
+                tracing::debug!("previous capture error: {e}");
+            }
+        }
+        let mut g = (self.factory)()?;
+        let (img, monitor) = g.grab()?;
+        let raw = Raw {
+            seq: self.shared.seq.fetch_add(1, Ordering::SeqCst) + 1,
+            at: Instant::now(),
+            thumb: Arc::new(thumbnail(&img)),
+            image: Arc::new(img),
+            monitor,
+        };
+        *self.shared.latest.lock().unwrap() = Some(raw.clone());
+        Ok(raw)
+    }
+
+    fn encode(&self, raw: &Raw) -> Result<Frame, String> {
+        encode_frame(
+            raw.seq,
+            raw.at,
+            &raw.image,
+            raw.monitor,
+            self.cfg.max_width,
+            self.cfg.jpeg_quality,
+        )
+    }
+
+    fn fresh_blocking(&self) -> Result<Frame, String> {
+        let raw = self.wait_newer(
+            Instant::now(),
+            self.interval() * 3 + Duration::from_millis(300),
+        )?;
+        self.encode(&raw)
+    }
+
+    fn settled_blocking(&self, timeout: Duration) -> Result<Frame, String> {
+        // Give the app a moment to react to the input before judging.
+        thread::sleep(Duration::from_millis(60));
+        let deadline = Instant::now() + timeout;
+        let step = self.interval() * 3 + Duration::from_millis(300);
+        let mut prev = self.wait_newer(Instant::now(), step)?;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let cur = self.wait_newer(prev.at, step.min(deadline - now))?;
+            if diff(&prev.thumb, &cur.thumb) <= self.cfg.settle_threshold {
+                return self.encode(&cur);
+            }
+            prev = cur;
+        }
+        self.encode(&prev)
+    }
+}
+
+/// Downscale to `max_width` and encode as JPEG.
+pub fn encode_frame(
+    seq: u64,
+    at: Instant,
+    img: &RgbaImage,
+    monitor: Rect,
+    max_width: u32,
+    quality: u8,
+) -> Result<Frame, String> {
+    let (w, h) = img.dimensions();
+    let scaled;
+    let src = if w > max_width {
+        let nh = ((h as u64 * max_width as u64) / w as u64).max(1) as u32;
+        scaled = image::imageops::thumbnail(img, max_width, nh);
+        &scaled
+    } else {
+        img
+    };
+    let (sw, sh) = src.dimensions();
+    let rgb: Vec<u8> = src
+        .as_raw()
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let mut buf = Cursor::new(Vec::with_capacity((sw * sh / 4) as usize));
+    JpegEncoder::new_with_quality(&mut buf, quality.clamp(10, 100))
+        .encode(&rgb, sw, sh, ExtendedColorType::Rgb8)
+        .map_err(|e| format!("JPEG encoding failed: {e}"))?;
+    Ok(Frame {
+        seq,
+        width: sw,
+        height: sh,
+        monitor,
+        captured_at: at,
+        jpeg: Arc::new(buf.into_inner()),
+    })
+}
+
+impl Drop for CaptureScreen {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.shared.wake.notify_all();
+        if let Some(h) = self.thread.lock().unwrap().take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[async_trait]
+impl Screen for CaptureScreen {
+    async fn fresh(&self) -> Result<Frame, String> {
+        tokio::task::block_in_place(|| self.fresh_blocking())
+    }
+
+    async fn settled(&self, timeout: Duration) -> Result<Frame, String> {
+        tokio::task::block_in_place(|| self.settled_blocking(timeout))
+    }
+
+    fn set_active(&self, active: bool) {
+        self.shared.active.store(active, Ordering::SeqCst);
+        if !active {
+            // Drop the last frame: nothing lingers in memory between tasks.
+            *self.shared.latest.lock().unwrap() = None;
+        }
+        self.shared.wake.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    /// Produces frames that change for the first `changing` grabs, then stay still.
+    struct ScriptGrabber {
+        n: Arc<AtomicU64>,
+        changing: u64,
+    }
+
+    impl Grabber for ScriptGrabber {
+        fn grab(&mut self) -> Result<(RgbaImage, Rect), String> {
+            let n = self.n.fetch_add(1, Ordering::SeqCst);
+            let shade = if n < self.changing {
+                (n * 40 % 255) as u8
+            } else {
+                200
+            };
+            let img = RgbaImage::from_pixel(1920, 1080, Rgba([shade, shade, shade, 255]));
+            Ok((
+                img,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+            ))
+        }
+    }
+
+    fn screen(changing: u64) -> (CaptureScreen, Arc<AtomicU64>) {
+        let n = Arc::new(AtomicU64::new(0));
+        let n2 = n.clone();
+        let factory: GrabberFactory = Arc::new(move || {
+            Ok(Box::new(ScriptGrabber {
+                n: n2.clone(),
+                changing,
+            }) as Box<dyn Grabber>)
+        });
+        let cfg = CaptureConfig {
+            fps: 50.0,
+            ..Default::default()
+        };
+        (CaptureScreen::new(cfg, factory), n)
+    }
+
+    #[test]
+    fn thumbnails_and_diffs() {
+        let a = RgbaImage::from_pixel(200, 100, Rgba([0, 0, 0, 255]));
+        let b = RgbaImage::from_pixel(200, 100, Rgba([255, 255, 255, 255]));
+        let (ta, tb) = (thumbnail(&a), thumbnail(&b));
+        assert_eq!(ta.len(), (THUMB_W * THUMB_H) as usize);
+        assert_eq!(diff(&ta, &ta), 0.0);
+        assert!(diff(&ta, &tb) > 250.0);
+    }
+
+    #[test]
+    fn encodes_downscaled_jpeg() {
+        let img = RgbaImage::from_pixel(3840, 2160, Rgba([10, 20, 30, 255]));
+        let f = encode_frame(
+            1,
+            Instant::now(),
+            &img,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 3840,
+                height: 2160,
+            },
+            1280,
+            70,
+        )
+        .unwrap();
+        assert_eq!((f.width, f.height), (1280, 720));
+        assert_eq!(&f.jpeg[..2], &[0xFF, 0xD8], "JPEG magic");
+        let decoded = image::load_from_memory(&f.jpeg).unwrap();
+        assert_eq!(decoded.width(), 1280);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fresh_works_when_inactive_and_active() {
+        let (s, _) = screen(0);
+        let f = s.fresh().await.unwrap();
+        assert_eq!(f.width, 1280);
+        s.set_active(true);
+        let f2 = s.fresh().await.unwrap();
+        assert!(f2.seq > f.seq);
+        s.set_active(false);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settles_once_the_screen_stops_changing() {
+        let (s, n) = screen(6);
+        s.set_active(true);
+        let started = Instant::now();
+        let f = s.settled(Duration::from_secs(2)).await.unwrap();
+        assert!(
+            n.load(Ordering::SeqCst) >= 6,
+            "waited through the changing frames"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "returned as soon as stable"
+        );
+        let img = image::load_from_memory(&f.jpeg).unwrap().to_rgb8();
+        assert!(
+            img.get_pixel(10, 10).0[0] > 190,
+            "the settled frame is the stable one"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settle_gives_up_at_timeout_on_constant_change() {
+        let (s, _) = screen(u64::MAX);
+        s.set_active(true);
+        let started = Instant::now();
+        s.settled(Duration::from_millis(300)).await.unwrap();
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(300) && took < Duration::from_millis(1200),
+            "{took:?}"
+        );
+    }
+}

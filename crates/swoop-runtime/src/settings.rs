@@ -1,0 +1,209 @@
+//! Settings: defaults → `config.toml` → `SWOOP_*` environment variables → command line.
+//!
+//! API keys are never stored here. They live in the OS keychain or in environment
+//! variables.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use swoop_core::{ConfirmMode, CoordMode};
+use swoop_providers::ProviderSpec;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    // Model
+    pub provider: String,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    /// Override the coordinate system (normally picked from the model name).
+    pub coord_mode: Option<CoordMode>,
+    pub max_tokens: u32,
+    pub max_steps: u32,
+    pub keep_frames: usize,
+    /// Reply language, e.g. "es". Empty: the person's own language.
+    pub language: Option<String>,
+
+    // Vision
+    pub fps: f64,
+    pub max_image_width: u32,
+    pub jpeg_quality: u8,
+    pub settle_timeout_ms: u64,
+    pub settle_threshold: f64,
+    /// Monitor index; empty = primary.
+    pub monitor: Option<usize>,
+
+    // Control
+    /// Pointer speed in px/s (0 = instant).
+    pub mouse_speed: f64,
+    pub typing_delay_ms: u64,
+
+    // Safety
+    /// "standard" or "strict".
+    pub safety: String,
+    /// "countdown" (pause, then go unless stopped) or "ask" (wait for approval).
+    pub confirm: String,
+    pub confirm_seconds: u64,
+    pub takeover_resume_ms: u64,
+
+    // UI
+    pub hotkey: String,
+    pub overlay_color: String,
+    pub overlay_text_color: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            provider: "anthropic".into(),
+            model: None,
+            base_url: None,
+            coord_mode: None,
+            max_tokens: 2048,
+            max_steps: 80,
+            keep_frames: 2,
+            language: None,
+            fps: 12.0,
+            max_image_width: 1280,
+            jpeg_quality: 70,
+            settle_timeout_ms: 1500,
+            settle_threshold: 0.8,
+            monitor: None,
+            mouse_speed: 4000.0,
+            typing_delay_ms: 0,
+            safety: "standard".into(),
+            confirm: "countdown".into(),
+            confirm_seconds: 3,
+            takeover_resume_ms: 2000,
+            hotkey: "CommandOrControl+Shift+Space".into(),
+            overlay_color: "#3b82f6".into(),
+            overlay_text_color: "#ffffff".into(),
+        }
+    }
+}
+
+pub fn config_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("dev", "swoop", "Swoop").map(|d| d.config_dir().to_path_buf())
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("config.toml"))
+}
+
+impl Settings {
+    /// Load from the config file (if any) and apply environment overrides.
+    pub fn load() -> Result<Self, String> {
+        let mut s = match config_path() {
+            Some(p) if p.is_file() => Self::from_toml(
+                &std::fs::read_to_string(&p)
+                    .map_err(|e| format!("cannot read {}: {e}", p.display()))?,
+            )
+            .map_err(|e| format!("{}: {e}", p.display()))?,
+            _ => Self::default(),
+        };
+        s.apply_env(|k| std::env::var(k).ok());
+        Ok(s)
+    }
+
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<PathBuf, String> {
+        let path = config_path().ok_or("no config directory on this system")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, self.to_toml()).map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
+    pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>) {
+        let get = |k: &str| get(k).filter(|v| !v.trim().is_empty());
+        if let Some(v) = get("SWOOP_PROVIDER") {
+            self.provider = v;
+        }
+        if let Some(v) = get("SWOOP_MODEL") {
+            self.model = Some(v);
+        }
+        if let Some(v) = get("SWOOP_BASE_URL") {
+            self.base_url = Some(v);
+        }
+        if let Some(v) = get("SWOOP_LANGUAGE") {
+            self.language = Some(v);
+        }
+        if let Some(v) = get("SWOOP_SAFETY") {
+            self.safety = v;
+        }
+        if let Some(v) = get("SWOOP_CONFIRM") {
+            self.confirm = v;
+        }
+        if let Some(v) = get("SWOOP_MOUSE_SPEED").and_then(|v| v.parse().ok()) {
+            self.mouse_speed = v;
+        }
+    }
+
+    pub fn provider_spec(&self) -> ProviderSpec {
+        ProviderSpec {
+            preset: self.provider.clone(),
+            model: self.model.clone(),
+            base_url: self.base_url.clone(),
+            api_key: None,
+            coord_mode: self.coord_mode,
+        }
+    }
+
+    pub fn confirm_mode(&self) -> ConfirmMode {
+        if self.confirm.eq_ignore_ascii_case("ask") {
+            ConfirmMode::Ask
+        } else {
+            ConfirmMode::Countdown(self.confirm_seconds)
+        }
+    }
+
+    pub fn settle_timeout(&self) -> Duration {
+        Duration::from_millis(self.settle_timeout_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_toml_and_fills_defaults() {
+        let s = Settings::from_toml("provider = \"ollama\"\nmouse_speed = 0.0\n").unwrap();
+        assert_eq!(s.provider, "ollama");
+        assert_eq!(s.mouse_speed, 0.0);
+        assert_eq!(s.fps, 12.0);
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn env_overrides_file() {
+        let mut s = Settings::default();
+        s.apply_env(|k| match k {
+            "SWOOP_PROVIDER" => Some("gemini".into()),
+            "SWOOP_MOUSE_SPEED" => Some("1200".into()),
+            "SWOOP_MODEL" => Some("  ".into()),
+            _ => None,
+        });
+        assert_eq!(s.provider, "gemini");
+        assert_eq!(s.mouse_speed, 1200.0);
+        assert_eq!(s.model, None, "blank values are ignored");
+    }
+
+    #[test]
+    fn confirm_modes() {
+        let mut s = Settings::default();
+        assert_eq!(s.confirm_mode(), ConfirmMode::Countdown(3));
+        s.confirm = "ask".into();
+        assert_eq!(s.confirm_mode(), ConfirmMode::Ask);
+    }
+}

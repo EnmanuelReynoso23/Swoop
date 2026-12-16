@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = ["crates/swoop-core", "crates/swoop-providers", "crates/swoop-capture", "crates/swoop-input", "crates/swoop-safety", "crates/swoop-runtime", "apps/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/EnmanuelReynoso23/Swoop"
+rust-version = "1.85"
+authors = ["Swoop contributors"]
+
+[workspace.dependencies]
+swoop-core = { path = "crates/swoop-core" }
+swoop-providers = { path = "crates/swoop-providers" }
+swoop-capture = { path = "crates/swoop-capture" }
+swoop-input = { path = "crates/swoop-input" }
+swoop-safety = { path = "crates/swoop-safety" }
+swoop-runtime = { path = "crates/swoop-runtime" }
+
+anyhow = "1"
+thiserror = "2"
+async-trait = "0.1"
+futures = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "json", "system-proxy"] }
+xcap = "0.10"
+enigo = "0.6"
+device_query = "4"
+keyring = "4"
+sha2 = "0.10"
+rand = "0.9"
+toml = "0.9"
+directories = "6"
+clap = { version = "4", features = ["derive", "env"] }
+open = "5"
+regex = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Image scaling and JPEG encoding are far too slow unoptimized; this keeps debug
+# builds of Swoop responsive while our own crates stay quick to compile.
+[profile.dev.package."*"]
+opt-level = 2

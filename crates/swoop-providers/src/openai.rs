@@ -1,0 +1,423 @@
+//! OpenAI Chat Completions API, streamed. Also used for Gemini, OpenRouter,
+//! Ollama, LM Studio, vLLM and any other OpenAI-compatible server.
+
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use swoop_core::message::{frames_to_keep, Message, OMITTED_FRAME};
+use swoop_core::{EventStream, ModelRequest, Provider, ProviderError, StreamEvent, ToolCall};
+
+use crate::http::{post_sse, EventDecoder, HttpClient};
+
+pub struct OpenAiCompatible {
+    pub(crate) http: HttpClient,
+    pub(crate) preset_id: String,
+    pub(crate) base_url: String,
+    pub(crate) api_key: Option<String>,
+    pub(crate) model: String,
+    pub(crate) max_tokens_field: &'static str,
+    pub(crate) extra_headers: Vec<(String, String)>,
+}
+
+#[async_trait]
+impl Provider for OpenAiCompatible {
+    fn id(&self) -> String {
+        format!("{}/{}", self.preset_id, self.model)
+    }
+
+    async fn stream(&self, req: ModelRequest<'_>) -> Result<EventStream, ProviderError> {
+        let body = request_body(&self.model, self.max_tokens_field, &req);
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let mut headers = self.extra_headers.clone();
+        if let Some(key) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
+            headers.push(("Authorization".into(), format!("Bearer {key}")));
+        }
+        post_sse(&self.http, &url, headers, body, StreamParser::default()).await
+    }
+}
+
+fn image_part(frame: &swoop_core::Frame) -> Value {
+    json!({
+        "type": "image_url",
+        "image_url": {"url": format!("data:{};base64,{}", frame.media_type(), frame.base64())}
+    })
+}
+
+pub fn request_body(model: &str, max_tokens_field: &str, req: &ModelRequest<'_>) -> Value {
+    let keep = frames_to_keep(req.messages, req.keep_frames);
+    let mut messages = vec![json!({"role": "system", "content": req.system})];
+
+    for (i, m) in req.messages.iter().enumerate() {
+        match m {
+            Message::User { text, frame } => {
+                let mut parts = vec![json!({"type": "text", "text": text})];
+                if let Some(f) = frame {
+                    parts.push(if keep[i] {
+                        image_part(f)
+                    } else {
+                        json!({"type": "text", "text": OMITTED_FRAME})
+                    });
+                }
+                messages.push(json!({"role": "user", "content": parts}));
+            }
+            Message::Assistant { text, calls } => {
+                let mut msg = json!({"role": "assistant", "content": text});
+                if !calls.is_empty() {
+                    msg["tool_calls"] = calls
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "id": c.id,
+                                "type": "function",
+                                "function": {"name": c.name, "arguments": c.args.to_string()}
+                            })
+                        })
+                        .collect();
+                }
+                messages.push(msg);
+            }
+            Message::ToolResults {
+                results,
+                frame,
+                note,
+            } => {
+                for r in results {
+                    let content = if r.is_error {
+                        format!("error: {}", r.content)
+                    } else {
+                        r.content.clone()
+                    };
+                    messages.push(
+                        json!({"role": "tool", "tool_call_id": r.call_id, "content": content}),
+                    );
+                }
+                // Most OpenAI-compatible servers only accept images in user messages.
+                let mut parts = Vec::new();
+                if let Some(n) = note {
+                    parts.push(json!({"type": "text", "text": n}));
+                }
+                if let Some(f) = frame {
+                    parts.push(json!({"type": "text", "text": "Screen after your actions:"}));
+                    parts.push(if keep[i] {
+                        image_part(f)
+                    } else {
+                        json!({"type": "text", "text": OMITTED_FRAME})
+                    });
+                }
+                if !parts.is_empty() {
+                    messages.push(json!({"role": "user", "content": parts}));
+                }
+            }
+        }
+    }
+
+    let tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}))
+        .collect();
+
+    let mut body = json!({
+        "model": model,
+        "stream": true,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+    });
+    body[max_tokens_field] = json!(req.max_tokens);
+    body
+}
+
+#[derive(Debug, Default)]
+struct PendingTool {
+    id: String,
+    name: String,
+    args: String,
+    emitted: bool,
+}
+
+/// Accumulates streamed tool-call fragments. A call is emitted as soon as its
+/// arguments form a complete JSON object, or when the next call starts, so
+/// actions start before the reply ends.
+#[derive(Default)]
+pub struct StreamParser {
+    pending: BTreeMap<u64, PendingTool>,
+    finished: bool,
+    next_auto_id: u64,
+}
+
+impl StreamParser {
+    fn emit(p: &mut PendingTool, out: &mut Vec<StreamEvent>) {
+        if p.emitted || p.name.is_empty() {
+            return;
+        }
+        p.emitted = true;
+        let args = if p.args.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&p.args).unwrap_or_else(|_| Value::String(p.args.clone()))
+        };
+        out.push(StreamEvent::ToolCall(ToolCall {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            args,
+        }));
+    }
+
+    fn flush_all(&mut self, out: &mut Vec<StreamEvent>) {
+        for p in self.pending.values_mut() {
+            Self::emit(p, out);
+        }
+    }
+
+    pub fn feed(&mut self, data: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
+        let mut out = Vec::new();
+        if let Some(err) = data.get("error") {
+            let msg = err["message"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| err.to_string());
+            return Err(ProviderError::Protocol(msg));
+        }
+        let Some(choices) = data["choices"].as_array() else {
+            return Ok(out);
+        };
+        for choice in choices {
+            let delta = &choice["delta"];
+            if let Some(t) = delta["content"].as_str() {
+                if !t.is_empty() {
+                    out.push(StreamEvent::TextDelta(t.to_string()));
+                }
+            }
+            if let Some(calls) = delta["tool_calls"].as_array() {
+                for tc in calls {
+                    let id = tc["id"].as_str().filter(|s| !s.is_empty());
+                    let index = match tc["index"].as_u64() {
+                        Some(i) => i,
+                        // Some servers omit `index`: a new id means a new call.
+                        None => match (id, self.pending.iter().next_back()) {
+                            (Some(id), Some((&i, p))) if p.id == id => i,
+                            (_, Some((&i, _))) if id.is_none() => i,
+                            (_, last) => last.map(|(&i, _)| i + 1).unwrap_or(0),
+                        },
+                    };
+                    if !self.pending.contains_key(&index) {
+                        // A new call starts: every earlier call is complete.
+                        for (_, p) in self.pending.range_mut(..index) {
+                            Self::emit(p, &mut out);
+                        }
+                        let id = id.map(str::to_string).unwrap_or_else(|| {
+                            self.next_auto_id += 1;
+                            format!("call_{}", self.next_auto_id)
+                        });
+                        self.pending.insert(
+                            index,
+                            PendingTool {
+                                id,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    let p = self.pending.get_mut(&index).expect("inserted above");
+                    if p.emitted {
+                        continue;
+                    }
+                    if let Some(name) = tc["function"]["name"].as_str() {
+                        if p.name.is_empty() || !p.name.ends_with(name) {
+                            p.name.push_str(name);
+                        }
+                    }
+                    match &tc["function"]["arguments"] {
+                        Value::String(s) => p.args.push_str(s),
+                        // Some servers send arguments as an object.
+                        v @ Value::Object(_) => p.args = v.to_string(),
+                        _ => {}
+                    }
+                    if p.args.trim_end().ends_with('}')
+                        && serde_json::from_str::<Value>(&p.args).is_ok_and(|v| v.is_object())
+                    {
+                        Self::emit(p, &mut out);
+                    }
+                }
+            }
+            if let Some(reason) = choice["finish_reason"].as_str() {
+                self.flush_all(&mut out);
+                if !self.finished {
+                    self.finished = true;
+                    out.push(StreamEvent::Finished {
+                        stop_reason: Some(reason.to_string()),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl EventDecoder for StreamParser {
+    fn decode(&mut self, data: &str) -> Result<Vec<StreamEvent>, ProviderError> {
+        let value: Value = serde_json::from_str(data)
+            .map_err(|e| ProviderError::Protocol(format!("bad JSON in stream: {e}")))?;
+        self.feed(&value)
+    }
+
+    fn finish(&mut self) -> Vec<StreamEvent> {
+        let mut out = Vec::new();
+        self.flush_all(&mut out);
+        if !self.finished {
+            self.finished = true;
+            out.push(StreamEvent::Finished { stop_reason: None });
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Instant;
+    use swoop_core::message::ToolResult;
+    use swoop_core::{tools::tool_specs, Frame, Rect};
+
+    fn chunk(delta: Value) -> Value {
+        json!({"choices": [{"index": 0, "delta": delta, "finish_reason": null}]})
+    }
+
+    fn calls(events: &[StreamEvent]) -> Vec<ToolCall> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolCall(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn emits_each_call_as_soon_as_its_json_closes() {
+        let mut p = StreamParser::default();
+        let e1 = p.feed(&chunk(json!({"tool_calls": [{"index": 0, "id": "a", "type": "function", "function": {"name": "click", "arguments": ""}}]}))).unwrap();
+        assert!(calls(&e1).is_empty());
+        let e2 = p
+            .feed(&chunk(
+                json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"x\": 1, "}}]}),
+            ))
+            .unwrap();
+        assert!(calls(&e2).is_empty());
+        let e3 = p
+            .feed(&chunk(
+                json!({"tool_calls": [{"index": 0, "function": {"arguments": "\"y\": 2}"}}]}),
+            ))
+            .unwrap();
+        assert_eq!(
+            calls(&e3),
+            vec![ToolCall {
+                id: "a".into(),
+                name: "click".into(),
+                args: json!({"x": 1, "y": 2})
+            }]
+        );
+        let e4 = p.feed(&chunk(json!({"tool_calls": [{"index": 1, "id": "b", "function": {"name": "done", "arguments": "{\"summary\":\"ok\"}"}}]}))).unwrap();
+        assert_eq!(calls(&e4).len(), 1);
+        let end = p
+            .feed(&json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}))
+            .unwrap();
+        assert_eq!(
+            end,
+            vec![StreamEvent::Finished {
+                stop_reason: Some("tool_calls".into())
+            }]
+        );
+        assert_eq!(p.finish(), vec![], "nothing emitted twice");
+    }
+
+    #[test]
+    fn handles_servers_without_index_or_with_object_arguments() {
+        let mut p = StreamParser::default();
+        let mut out = p.feed(&chunk(json!({"content": "ok", "tool_calls": [{"id": "x", "function": {"name": "wait", "arguments": {"seconds": 1}}}]}))).unwrap();
+        out.extend(p.feed(&chunk(json!({"tool_calls": [{"id": "y", "function": {"name": "say", "arguments": "{\"text\":\"hi\"}"}}]}))).unwrap());
+        out.extend(p.finish());
+        let c = calls(&out);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].args, json!({"seconds": 1}));
+        assert_eq!(c[1].id, "y");
+        assert_eq!(out[0], StreamEvent::TextDelta("ok".into()));
+    }
+
+    #[test]
+    fn flushes_incomplete_json_at_end() {
+        let mut p = StreamParser::default();
+        p.feed(&chunk(json!({"tool_calls": [{"index": 0, "function": {"name": "click", "arguments": "{\"x\": 1"}}]}))).unwrap();
+        let out = p.finish();
+        let c = calls(&out);
+        assert_eq!(c.len(), 1);
+        assert!(
+            c[0].args.is_string(),
+            "invalid JSON is passed through so the model gets an error"
+        );
+        assert!(c[0].id.starts_with("call_"));
+    }
+
+    #[test]
+    fn builds_body_with_images_in_user_messages() {
+        let frame = Frame {
+            seq: 1,
+            width: 4,
+            height: 4,
+            monitor: Rect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            captured_at: Instant::now(),
+            jpeg: Arc::new(vec![9]),
+        };
+        let messages = vec![
+            Message::User {
+                text: "hola".into(),
+                frame: Some(frame.clone()),
+            },
+            Message::Assistant {
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: "a".into(),
+                    name: "click".into(),
+                    args: json!({"x": 1, "y": 1}),
+                }],
+            },
+            Message::ToolResults {
+                results: vec![ToolResult::error("a", "boom")],
+                frame: Some(frame),
+                note: Some("The person said: no".into()),
+            },
+        ];
+        let tools = tool_specs();
+        let req = ModelRequest {
+            system: "sys",
+            messages: &messages,
+            tools: &tools,
+            max_tokens: 50,
+            keep_frames: 1,
+        };
+        let body = request_body("gpt-x", "max_completion_tokens", &req);
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[1]["content"][1]["text"], OMITTED_FRAME);
+        assert_eq!(
+            msgs[2]["tool_calls"][0]["function"]["arguments"],
+            "{\"x\":1,\"y\":1}"
+        );
+        assert_eq!(msgs[3]["role"], "tool");
+        assert_eq!(msgs[3]["content"], "error: boom");
+        assert_eq!(msgs[4]["role"], "user");
+        assert!(msgs[4]["content"][2]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,"));
+        assert_eq!(body["max_completion_tokens"], 50);
+        assert_eq!(body["tools"][0]["type"], "function");
+    }
+}

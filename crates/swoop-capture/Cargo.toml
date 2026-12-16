@@ -1,0 +1,19 @@
+[package]
+name = "swoop-capture"
+description = "Continuous in-memory screen capture for Swoop, with change and settle detection."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+swoop-core.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+image.workspace = true
+xcap.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,25 @@
+[package]
+name = "swoop-runtime"
+description = "Wires Swoop together: settings, agent, capture, input, safety and the takeover monitor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+swoop-core.workspace = true
+swoop-providers.workspace = true
+swoop-capture.workspace = true
+swoop-input.workspace = true
+swoop-safety.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+toml.workspace = true
+directories.workspace = true
+enigo.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
