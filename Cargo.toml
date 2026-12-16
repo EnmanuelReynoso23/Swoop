@@ -70,3 +70,11 @@ strip = true
 # builds of Swoop responsive while our own crates stay quick to compile.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Our own hot paths (thumbnails, frame copies, input timing) run often enough
+# that debug builds and tests should measure something close to release.
+[profile.dev.package.swoop-capture]
+opt-level = 2
+
+[profile.dev.package.swoop-input]
+opt-level = 2

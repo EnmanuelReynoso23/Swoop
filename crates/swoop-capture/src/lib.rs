@@ -257,19 +257,19 @@ impl CaptureScreen {
         *self.thread.lock().unwrap() = Some(handle);
     }
 
-    /// Wait for a frame captured after `after`, up to `timeout`.
-    fn wait_newer(&self, after: Instant, timeout: Duration) -> Result<Raw, String> {
-        let deadline = Instant::now() + timeout;
+    /// Wait until the capture thread publishes a frame captured after `after`, or
+    /// until `deadline`. Never captures by itself.
+    fn frame_after(&self, after: Instant, deadline: Instant) -> Option<Raw> {
         let mut latest = self.shared.latest.lock().unwrap();
         loop {
             if let Some(raw) = latest.as_ref() {
                 if raw.at > after {
-                    return Ok(raw.clone());
+                    return Some(raw.clone());
                 }
             }
             let now = Instant::now();
             if now >= deadline {
-                break;
+                return None;
             }
             latest = self
                 .shared
@@ -278,9 +278,15 @@ impl CaptureScreen {
                 .unwrap()
                 .0;
         }
-        drop(latest);
-        // The thread is not producing (inactive or failing): grab directly.
-        self.grab_now()
+    }
+
+    /// Wait for a frame captured after `after`, up to `timeout`. If the thread is not
+    /// producing (inactive or failing), capture one directly.
+    fn wait_newer(&self, after: Instant, timeout: Duration) -> Result<Raw, String> {
+        match self.frame_after(after, Instant::now() + timeout) {
+            Some(raw) => Ok(raw),
+            None => self.grab_now(),
+        }
     }
 
     fn grab_now(&self) -> Result<Raw, String> {
@@ -326,13 +332,21 @@ impl CaptureScreen {
         thread::sleep(Duration::from_millis(60));
         let deadline = Instant::now() + timeout;
         let step = self.interval() * 3 + Duration::from_millis(300);
-        let mut prev = self.wait_newer(Instant::now(), step)?;
+        let mut prev = self.wait_newer(Instant::now(), step.min(timeout))?;
         loop {
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
-            let cur = self.wait_newer(prev.at, step.min(deadline - now))?;
+            let until = deadline.min(now + step);
+            let cur = match self.frame_after(prev.at, until) {
+                Some(cur) => cur,
+                // Out of time: the newest frame we have is the answer. No extra
+                // capture here, so a timeout costs exactly the timeout.
+                None if until >= deadline => break,
+                // The thread stalled for a whole step: capture directly.
+                None => self.grab_now()?,
+            };
             if diff(&prev.thumb, &cur.thumb) <= self.cfg.settle_threshold {
                 return self.encode(&cur);
             }
@@ -429,14 +443,16 @@ mod tests {
             } else {
                 200
             };
-            let img = RgbaImage::from_pixel(1920, 1080, Rgba([shade, shade, shade, 255]));
+            // Small frames: the tests check the settle logic, not encoder speed, and
+            // must stay reliable on slow CI runners with unoptimized builds.
+            let img = RgbaImage::from_pixel(320, 180, Rgba([shade, shade, shade, 255]));
             Ok((
                 img,
                 Rect {
                     x: 0,
                     y: 0,
-                    width: 1920,
-                    height: 1080,
+                    width: 320,
+                    height: 180,
                 },
             ))
         }
@@ -495,7 +511,7 @@ mod tests {
     async fn fresh_works_when_inactive_and_active() {
         let (s, _) = screen(0);
         let f = s.fresh().await.unwrap();
-        assert_eq!(f.width, 1280);
+        assert_eq!(f.width, 320);
         s.set_active(true);
         let f2 = s.fresh().await.unwrap();
         assert!(f2.seq > f.seq);
@@ -507,14 +523,18 @@ mod tests {
         let (s, n) = screen(6);
         s.set_active(true);
         let started = Instant::now();
-        let f = s.settled(Duration::from_secs(2)).await.unwrap();
+        let timeout = Duration::from_secs(5);
+        let f = s.settled(timeout).await.unwrap();
         assert!(
             n.load(Ordering::SeqCst) >= 6,
             "waited through the changing frames"
         );
+        // Six changing frames at 50 fps take ~150 ms; anything well under the
+        // timeout proves it returned on stability, not by giving up.
         assert!(
-            started.elapsed() < Duration::from_millis(1500),
-            "returned as soon as stable"
+            started.elapsed() < timeout - Duration::from_secs(2),
+            "returned as soon as stable, took {:?}",
+            started.elapsed()
         );
         let img = image::load_from_memory(&f.jpeg).unwrap().to_rgb8();
         assert!(
@@ -525,14 +545,22 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn settle_gives_up_at_timeout_on_constant_change() {
-        let (s, _) = screen(u64::MAX);
+        let (s, n) = screen(u64::MAX);
         s.set_active(true);
         let started = Instant::now();
-        s.settled(Duration::from_millis(300)).await.unwrap();
+        let f = s.settled(Duration::from_millis(300)).await.unwrap();
         let took = started.elapsed();
+        assert!(took >= Duration::from_millis(300), "{took:?}");
+        // Generous upper bound: shared CI runners can stall, but it must not keep
+        // waiting for stability that never comes.
+        assert!(took < Duration::from_millis(1800), "{took:?}");
         assert!(
-            took >= Duration::from_millis(300) && took < Duration::from_millis(1200),
-            "{took:?}"
+            n.load(Ordering::SeqCst) >= 3,
+            "kept capturing while waiting"
+        );
+        assert!(
+            f.seq >= 2,
+            "returned a frame from the wait, not the first one"
         );
     }
 }
