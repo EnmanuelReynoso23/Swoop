@@ -178,6 +178,10 @@ class Handler(BaseHTTPRequestHandler):
                     {"index": i, "function": {"arguments": arg_text[k:k + 7]}}]}, "finish_reason": None}]})
             time.sleep(0.05)
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
+        # Token usage after the final choice, as OpenAI and OpenRouter send it.
+        send({"choices": [], "usage": {"prompt_tokens": 1500 + 300 * len(messages),
+                                       "completion_tokens": 20 * max(len(calls), 1),
+                                       "prompt_tokens_details": {"cached_tokens": 1000}}})
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 

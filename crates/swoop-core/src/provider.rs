@@ -7,6 +7,7 @@ use futures::Stream;
 
 use crate::message::{Message, ToolCall};
 use crate::tools::ToolSpec;
+use crate::trace::{RequestStats, Usage};
 
 pub struct ModelRequest<'a> {
     pub system: &'a str,
@@ -26,6 +27,11 @@ pub enum StreamEvent {
     Finished {
         stop_reason: Option<String>,
     },
+    /// How the request went out. Providers send it first, before any model output.
+    Request(RequestStats),
+    /// Token usage so far for this request (cumulative; may arrive more than once,
+    /// and may arrive after `Finished`).
+    Usage(Usage),
 }
 
 #[derive(Debug, thiserror::Error)]

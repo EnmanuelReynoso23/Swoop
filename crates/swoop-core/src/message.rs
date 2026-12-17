@@ -81,5 +81,16 @@ pub fn frames_to_keep(messages: &[Message], keep: usize) -> Vec<bool> {
     flags
 }
 
+/// How many screenshots a request will include, and their total JPEG bytes.
+pub fn kept_images(messages: &[Message], keep: usize) -> (u32, u64) {
+    let flags = frames_to_keep(messages, keep);
+    messages
+        .iter()
+        .zip(flags)
+        .filter(|(_, k)| *k)
+        .filter_map(|(m, _)| m.frame())
+        .fold((0, 0), |(n, b), f| (n + 1, b + f.jpeg.len() as u64))
+}
+
 /// Placeholder text used where an old screenshot was dropped.
 pub const OMITTED_FRAME: &str = "[older screenshot omitted]";

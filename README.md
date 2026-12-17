@@ -138,6 +138,44 @@ OVERLAY=full tests/e2e/desktop.sh           # same, with the see-through overlay
 The end-to-end tests start a virtual display, an app with a button at a random
 position, and a stand-in model that really looks at Swoop's screenshots to find it.
 
+## Measuring speed
+
+Swoop times every task: each screenshot, each model reply, each pointer move and
+each wait for the screen to settle. It keeps the token counts the model reports
+too.
+
+```bash
+swoop --timings "open the calculator"   # summary line plus a table of every stage
+swoop --trace "open the calculator"     # also save the trace as a file
+swoop trace                             # show the newest saved trace
+swoop trace --chrome task.json          # export it; open task.json at ui.perfetto.dev
+```
+
+Every task ends with a line like this:
+
+```
+⏱  1.0 s · 2 turns · 4 actions · model 227 ms · settle 245 ms · pointer 448 ms · Swoop 113 ms · 6.1k tokens
+```
+
+The **Swoop** figure is Swoop's own overhead: screen capture, JPEG encoding, request
+building, clicks and typing, and the rest of the loop. Waiting for the model, the
+pointer glide, the settle wait and your confirmations are counted separately.
+
+- **Desktop app:** the pill says how long each task took ("Done · 1.0 s"). The
+  **Speed** section in Settings (`swoop-desktop --settings`) shows the last 20
+  tasks: p50 and p95 time, time to the first action, Swoop's own time, and a bar per
+  task split into stages.
+- **Saved traces** are off by default. Turn them on with `--trace`, `traces = true` in
+  the config, `SWOOP_TRACES=1` or the checkbox in Settings. They go to
+  `~/.local/share/swoop/traces` (the newest 300 are kept).
+- **Privacy:** a trace holds times, sizes, token counts and a short label for each
+  action (`click (640, 360)`, `type 11 chars`). It never holds screenshots, your
+  instruction or the text Swoop typed.
+- **Cost:** model prices change often, so Swoop ships no price table. Set
+  `price_input_per_mtok` and `price_output_per_mtok` (and optionally
+  `price_cached_per_mtok`), in US$ per million tokens, in the config or in Settings,
+  and each trace adds what the task cost.
+
 ## Roadmap
 
 1. **Works end to end** (this release): text commands, streaming actions, overlay,

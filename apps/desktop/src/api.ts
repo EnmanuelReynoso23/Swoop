@@ -41,6 +41,42 @@ export interface Settings {
   hotkey: string;
   overlay_color: string;
   overlay_text_color: string;
+  traces: boolean;
+  price_input_per_mtok: number | null;
+  price_output_per_mtok: number | null;
+  price_cached_per_mtok: number | null;
+}
+
+/** One task's timings (see swoop-core's trace module). */
+export interface TraceSummary {
+  id: string;
+  model: string;
+  outcome: string;
+  total_ms: number;
+  first_action_ms: number | null;
+  turns: number;
+  actions: number;
+  tokens: number;
+  cost_usd: number | null;
+  stages: Record<string, number>;
+  overhead_ms: number;
+  summary: string;
+}
+
+export interface SpeedReport {
+  tasks: TraceSummary[];
+  total_p50: number | null;
+  total_p95: number | null;
+  first_action_p50: number | null;
+  first_action_p95: number | null;
+  overhead_p50: number | null;
+  traces_dir: string | null;
+}
+
+/** "840 ms" or "1.3 s". */
+export function duration(ms: number | null | undefined): string {
+  if (ms == null || !isFinite(ms)) return "–";
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
 export interface Snapshot {
@@ -127,6 +163,7 @@ export const api = {
   loginOpenRouter: () => invoke<Snapshot>("login_openrouter"),
   openKeyPage: (provider: string) => invoke<void>("open_key_page", { provider }),
   doctor: () => invoke<Check[]>("doctor"),
+  speed: () => invoke<SpeedReport>("speed"),
 };
 
 /** Listen to a backend event; returns a function that stops listening. */

@@ -6,9 +6,11 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use swoop_core::message::{frames_to_keep, Message, OMITTED_FRAME};
-use swoop_core::{EventStream, ModelRequest, Provider, ProviderError, StreamEvent, ToolCall};
+use swoop_core::{
+    EventStream, ModelRequest, Provider, ProviderError, StreamEvent, ToolCall, Usage,
+};
 
-use crate::http::{post_sse, EventDecoder, HttpClient};
+use crate::http::{post_sse, EventDecoder, HttpClient, RequestTimer};
 
 pub struct OpenAiCompatible {
     pub(crate) http: HttpClient,
@@ -18,6 +20,8 @@ pub struct OpenAiCompatible {
     pub(crate) model: String,
     pub(crate) max_tokens_field: &'static str,
     pub(crate) extra_headers: Vec<(String, String)>,
+    /// Ask for token usage at the end of the stream (`stream_options.include_usage`).
+    pub(crate) stream_usage: bool,
 }
 
 #[async_trait]
@@ -27,13 +31,25 @@ impl Provider for OpenAiCompatible {
     }
 
     async fn stream(&self, req: ModelRequest<'_>) -> Result<EventStream, ProviderError> {
-        let body = request_body(&self.model, self.max_tokens_field, &req);
+        let timer = RequestTimer::start(&req);
+        let mut body = request_body(&self.model, self.max_tokens_field, &req);
+        if self.stream_usage {
+            body["stream_options"] = json!({"include_usage": true});
+        }
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut headers = self.extra_headers.clone();
         if let Some(key) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
             headers.push(("Authorization".into(), format!("Bearer {key}")));
         }
-        post_sse(&self.http, &url, headers, body, StreamParser::default()).await
+        post_sse(
+            &self.http,
+            &url,
+            headers,
+            body,
+            StreamParser::default(),
+            timer,
+        )
+        .await
     }
 }
 
@@ -129,6 +145,19 @@ pub fn request_body(model: &str, max_tokens_field: &str, req: &ModelRequest<'_>)
     body
 }
 
+/// OpenAI-style usage; `prompt_tokens` already includes cached tokens.
+fn usage(u: &Value) -> Option<Usage> {
+    let prompt = u["prompt_tokens"].as_u64()?;
+    Some(Usage {
+        input_tokens: prompt,
+        output_tokens: u["completion_tokens"].as_u64().unwrap_or(0),
+        cache_read_tokens: u["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or(0),
+        cache_write_tokens: 0,
+    })
+}
+
 #[derive(Debug, Default)]
 struct PendingTool {
     id: String,
@@ -179,6 +208,9 @@ impl StreamParser {
                 .map(str::to_string)
                 .unwrap_or_else(|| err.to_string());
             return Err(ProviderError::Protocol(msg));
+        }
+        if let Some(u) = usage(&data["usage"]) {
+            out.push(StreamEvent::Usage(u));
         }
         let Some(choices) = data["choices"].as_array() else {
             return Ok(out);
@@ -361,6 +393,31 @@ mod tests {
     }
 
     #[test]
+    fn reads_usage_from_the_final_chunk() {
+        let mut p = StreamParser::default();
+        let out = p
+            .feed(
+                &json!({"choices": [], "usage": {"prompt_tokens": 1200, "completion_tokens": 30,
+                "prompt_tokens_details": {"cached_tokens": 1000}}}),
+            )
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![StreamEvent::Usage(Usage {
+                input_tokens: 1200,
+                output_tokens: 30,
+                cache_read_tokens: 1000,
+                cache_write_tokens: 0,
+            })]
+        );
+        // Some servers omit `choices` entirely in the usage chunk.
+        let out = p
+            .feed(&json!({"usage": {"prompt_tokens": 5, "completion_tokens": 1}}))
+            .unwrap();
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
     fn builds_body_with_images_in_user_messages() {
         let frame = Frame {
             seq: 1,
@@ -374,6 +431,7 @@ mod tests {
             },
             captured_at: Instant::now(),
             jpeg: Arc::new(vec![9]),
+            timing: Default::default(),
         };
         let messages = vec![
             Message::User {

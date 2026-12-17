@@ -7,7 +7,7 @@ use swoop_providers::{auth, PRESETS};
 use swoop_runtime::Settings;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::state::{self, AppState, CssRect, Live, Snapshot};
+use crate::state::{self, AppState, CssRect, Live, Snapshot, SpeedReport};
 use crate::windows;
 
 type Res<T> = Result<T, String>;
@@ -214,6 +214,18 @@ pub async fn doctor(state: State<'_, AppState>) -> Res<Vec<swoop_runtime::Check>
     tauri::async_runtime::spawn_blocking(move || swoop_runtime::doctor(&settings))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Timings of the recent tasks, for the Speed section of the settings.
+#[tauri::command]
+pub fn speed(state: State<'_, AppState>) -> SpeedReport {
+    let dir = state
+        .settings
+        .lock()
+        .unwrap()
+        .trace_dir()
+        .map(|d| d.display().to_string());
+    SpeedReport::new(&state.traces.lock().unwrap(), dir)
 }
 
 fn restart_if_idle(app: &AppHandle) {

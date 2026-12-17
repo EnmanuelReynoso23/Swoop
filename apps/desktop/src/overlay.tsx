@@ -6,6 +6,7 @@ import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client";
 import {
   api,
+  duration,
   on,
   type ActionEvent,
   type Annotation,
@@ -14,6 +15,7 @@ import {
   type Point,
   type Snapshot,
   type Status,
+  type TraceSummary,
 } from "./api";
 import { t } from "./i18n";
 import { Logo } from "./logo";
@@ -43,6 +45,7 @@ function Overlay() {
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [took, setTook] = useState<number | null>(null);
   const [atBottom, setAtBottom] = useState(false);
   const [now, setNow] = useState(Date.now());
 
@@ -69,6 +72,7 @@ function Overlay() {
     setBubbles([]);
     setConfirm(null);
     setOutcome(null);
+    setTook(null);
     setHalo(null);
   };
 
@@ -134,6 +138,7 @@ function Overlay() {
         setConfirm(null);
         setPhase("finished");
       }),
+      on<TraceSummary>("swoop:trace", (tr) => setTook(tr.total_ms)),
     ];
     // This page may load after a task started (hidden windows can start late):
     // catch up with what is happening now.
@@ -175,7 +180,9 @@ function Overlay() {
   const ink = snap.settings.overlay_text_color || "#ffffff";
   const running = phase === "running";
   const label =
-    phase === "finished" && outcome ? t.finished[outcome.kind] : t.status[status.status] ?? "";
+    phase === "finished" && outcome
+      ? t.finished[outcome.kind] + (took != null ? ` · ${duration(took)}` : "")
+      : t.status[status.status] ?? "";
   const detail =
     phase === "finished" && outcome
       ? "detail" in outcome && typeof outcome.detail === "string" && outcome.kind !== "answered"

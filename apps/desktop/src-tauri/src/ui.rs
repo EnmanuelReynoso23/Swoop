@@ -4,10 +4,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::json;
-use swoop_core::{Action, AgentStatus, Annotation, ConfirmRequest, TaskOutcome, Ui};
+use swoop_core::{Action, AgentStatus, Annotation, ConfirmRequest, TaskOutcome, TaskTrace, Ui};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::state::AppState;
+use crate::state::{AppState, TraceSummary, RECENT_TRACES};
 use crate::windows;
 
 pub struct TauriUi {
@@ -102,5 +102,27 @@ impl Ui for TauriUi {
                 windows::hide_overlay(&app);
             }
         });
+    }
+
+    fn trace(&self, trace: &TaskTrace) {
+        tracing::info!("timings: {}", trace.summary_line());
+        let state = self.app.state::<AppState>();
+        {
+            let mut recent = state.traces.lock().unwrap();
+            recent.push_back(trace.clone());
+            while recent.len() > RECENT_TRACES {
+                recent.pop_front();
+            }
+        }
+        self.emit("swoop:trace", TraceSummary::from(trace));
+        let dir = state.settings.lock().unwrap().trace_dir();
+        if let Some(dir) = dir {
+            let trace = trace.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = swoop_runtime::save_trace(&dir, &trace) {
+                    tracing::warn!("cannot save trace: {e}");
+                }
+            });
+        }
     }
 }

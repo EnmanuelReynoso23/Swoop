@@ -6,10 +6,10 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use swoop_core::message::{frames_to_keep, Message, OMITTED_FRAME};
 use swoop_core::{
-    EventStream, ModelRequest, Provider, ProviderError, StreamEvent, ToolCall, ToolSpec,
+    EventStream, ModelRequest, Provider, ProviderError, StreamEvent, ToolCall, ToolSpec, Usage,
 };
 
-use crate::http::{post_sse, HttpClient};
+use crate::http::{post_sse, HttpClient, RequestTimer};
 
 pub struct Anthropic {
     pub(crate) http: HttpClient,
@@ -25,6 +25,7 @@ impl Provider for Anthropic {
     }
 
     async fn stream(&self, req: ModelRequest<'_>) -> Result<EventStream, ProviderError> {
+        let timer = RequestTimer::start(&req);
         let body = request_body(&self.model, &req);
         let url = format!("{}/v1/messages", self.base_url.trim_end_matches('/'));
         let headers = vec![
@@ -32,7 +33,15 @@ impl Provider for Anthropic {
             ("anthropic-version".to_string(), "2023-06-01".to_string()),
         ];
         let mut parser = StreamParser::default();
-        post_sse(&self.http, &url, headers, body, move |ev| parser.feed(&ev)).await
+        post_sse(
+            &self.http,
+            &url,
+            headers,
+            body,
+            move |ev| parser.feed(&ev),
+            timer,
+        )
+        .await
     }
 }
 
@@ -140,6 +149,23 @@ fn tool_json(t: &ToolSpec) -> Value {
     json!({"name": t.name, "description": t.description, "input_schema": t.parameters})
 }
 
+/// Anthropic counts cached prompt tokens separately from `input_tokens`;
+/// Swoop's [`Usage::input_tokens`] includes them.
+fn usage(u: &Value) -> Option<Usage> {
+    if !u.is_object() {
+        return None;
+    }
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let cache_read = n("cache_read_input_tokens");
+    let cache_write = n("cache_creation_input_tokens");
+    Some(Usage {
+        input_tokens: n("input_tokens") + cache_read + cache_write,
+        output_tokens: n("output_tokens"),
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+    })
+}
+
 struct PendingTool {
     id: String,
     name: String,
@@ -158,6 +184,11 @@ impl StreamParser {
     pub fn feed(&mut self, data: &Value) -> Result<Vec<StreamEvent>, ProviderError> {
         let mut out = Vec::new();
         match data["type"].as_str().unwrap_or_default() {
+            "message_start" => {
+                if let Some(u) = usage(&data["message"]["usage"]) {
+                    out.push(StreamEvent::Usage(u));
+                }
+            }
             "content_block_start" => {
                 let block = &data["content_block"];
                 if block["type"] == "tool_use" {
@@ -216,6 +247,9 @@ impl StreamParser {
                 if let Some(r) = data["delta"]["stop_reason"].as_str() {
                     self.stop_reason = Some(r.to_string());
                 }
+                if let Some(u) = usage(&data["usage"]) {
+                    out.push(StreamEvent::Usage(u));
+                }
             }
             "message_stop" => out.push(StreamEvent::Finished {
                 stop_reason: self.stop_reason.take(),
@@ -252,6 +286,7 @@ mod tests {
             },
             captured_at: Instant::now(),
             jpeg: Arc::new(vec![1, 2, 3]),
+            timing: Default::default(),
         }
     }
 
@@ -365,5 +400,28 @@ mod tests {
         let mut p = StreamParser::default();
         let err = p.feed(&json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}));
         assert!(err.unwrap_err().to_string().contains("overloaded_error"));
+    }
+
+    #[test]
+    fn reports_usage_including_cached_tokens() {
+        let mut p = StreamParser::default();
+        let start = p
+            .feed(&json!({"type": "message_start", "message": {"usage": {
+                "input_tokens": 50, "cache_read_input_tokens": 3000,
+                "cache_creation_input_tokens": 200, "output_tokens": 1}}}))
+            .unwrap();
+        assert_eq!(
+            start,
+            vec![StreamEvent::Usage(Usage {
+                input_tokens: 3250,
+                output_tokens: 1,
+                cache_read_tokens: 3000,
+                cache_write_tokens: 200,
+            })]
+        );
+        let delta = p
+            .feed(&json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 42}}))
+            .unwrap();
+        assert!(matches!(&delta[0], StreamEvent::Usage(u) if u.output_tokens == 42));
     }
 }

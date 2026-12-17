@@ -25,6 +25,8 @@ pub struct Preset {
     /// Supports "Sign in" (OAuth) instead of pasting a key.
     pub oauth: bool,
     pub key_url: Option<&'static str>,
+    /// Accepts `stream_options.include_usage` (token counts for traces).
+    pub stream_usage: bool,
 }
 
 pub const PRESETS: &[Preset] = &[
@@ -39,6 +41,7 @@ pub const PRESETS: &[Preset] = &[
         max_tokens_field: "max_tokens",
         oauth: false,
         key_url: Some("https://platform.claude.com/settings/keys"),
+        stream_usage: false,
     },
     Preset {
         id: "openai",
@@ -51,6 +54,7 @@ pub const PRESETS: &[Preset] = &[
         max_tokens_field: "max_completion_tokens",
         oauth: false,
         key_url: Some("https://platform.openai.com/api-keys"),
+        stream_usage: true,
     },
     Preset {
         id: "gemini",
@@ -63,6 +67,7 @@ pub const PRESETS: &[Preset] = &[
         max_tokens_field: "max_tokens",
         oauth: false,
         key_url: Some("https://aistudio.google.com/apikey"),
+        stream_usage: true,
     },
     Preset {
         id: "openrouter",
@@ -75,6 +80,7 @@ pub const PRESETS: &[Preset] = &[
         max_tokens_field: "max_tokens",
         oauth: true,
         key_url: Some("https://openrouter.ai/keys"),
+        stream_usage: true,
     },
     Preset {
         id: "ollama",
@@ -87,6 +93,7 @@ pub const PRESETS: &[Preset] = &[
         max_tokens_field: "max_tokens",
         oauth: false,
         key_url: None,
+        stream_usage: true,
     },
     Preset {
         id: "lmstudio",
@@ -99,6 +106,7 @@ pub const PRESETS: &[Preset] = &[
         max_tokens_field: "max_tokens",
         oauth: false,
         key_url: None,
+        stream_usage: false,
     },
     Preset {
         id: "vllm",
@@ -111,6 +119,7 @@ pub const PRESETS: &[Preset] = &[
         max_tokens_field: "max_tokens",
         oauth: false,
         key_url: None,
+        stream_usage: true,
     },
     Preset {
         id: "custom",
@@ -123,6 +132,7 @@ pub const PRESETS: &[Preset] = &[
         max_tokens_field: "max_tokens",
         oauth: false,
         key_url: None,
+        stream_usage: false,
     },
 ];
 

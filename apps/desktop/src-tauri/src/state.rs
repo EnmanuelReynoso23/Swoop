@@ -1,10 +1,11 @@
 //! App state and the lifecycle of the Swoop runtime.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use swoop_core::{AgentStatus, Rect};
+use swoop_core::{AgentStatus, Rect, TaskTrace};
 use swoop_runtime::{Handle, Mode, Runtime, Settings};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -47,6 +48,83 @@ pub struct AppState {
     /// Bumped on every sign of activity, so a stale auto-hide never hides a new task.
     pub overlay_gen: AtomicU64,
     pub live: Mutex<Live>,
+    /// Timings of the most recent tasks, in memory only.
+    pub traces: Mutex<VecDeque<TaskTrace>>,
+}
+
+/// How many recent task traces the Speed tab shows.
+pub const RECENT_TRACES: usize = 20;
+
+/// A task's timings, as the windows show them.
+#[derive(Debug, Clone, Serialize)]
+pub struct TraceSummary {
+    pub id: String,
+    pub model: String,
+    pub outcome: String,
+    pub total_ms: f64,
+    pub first_action_ms: Option<f64>,
+    pub turns: usize,
+    pub actions: usize,
+    pub tokens: u64,
+    pub cost_usd: Option<f64>,
+    /// Milliseconds per stage (capture, request, model, pointer, input, settle…).
+    pub stages: BTreeMap<String, f64>,
+    pub overhead_ms: f64,
+    pub summary: String,
+}
+
+impl From<&TaskTrace> for TraceSummary {
+    fn from(t: &TaskTrace) -> Self {
+        Self {
+            id: t.id.clone(),
+            model: t.model.clone(),
+            outcome: t.outcome.clone(),
+            total_ms: t.total_ms,
+            first_action_ms: t.first_action_ms(),
+            turns: t.turns.len(),
+            actions: t.actions(),
+            tokens: t.usage.total(),
+            cost_usd: t.cost_usd,
+            stages: t
+                .stage_totals()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+            overhead_ms: t.overhead_ms(),
+            summary: t.summary_line(),
+        }
+    }
+}
+
+/// Recent tasks plus their median and 95th-percentile times.
+#[derive(Debug, Clone, Serialize)]
+pub struct SpeedReport {
+    pub tasks: Vec<TraceSummary>,
+    pub total_p50: Option<f64>,
+    pub total_p95: Option<f64>,
+    pub first_action_p50: Option<f64>,
+    pub first_action_p95: Option<f64>,
+    pub overhead_p50: Option<f64>,
+    pub traces_dir: Option<String>,
+}
+
+impl SpeedReport {
+    pub fn new(traces: &VecDeque<TaskTrace>, traces_dir: Option<String>) -> Self {
+        use swoop_core::trace::percentile;
+        let tasks: Vec<TraceSummary> = traces.iter().map(TraceSummary::from).collect();
+        let totals: Vec<f64> = tasks.iter().map(|t| t.total_ms).collect();
+        let first: Vec<f64> = tasks.iter().filter_map(|t| t.first_action_ms).collect();
+        let overhead: Vec<f64> = tasks.iter().map(|t| t.overhead_ms).collect();
+        Self {
+            total_p50: percentile(&totals, 50.0),
+            total_p95: percentile(&totals, 95.0),
+            first_action_p50: percentile(&first, 50.0),
+            first_action_p95: percentile(&first, 95.0),
+            overhead_p50: percentile(&overhead, 50.0),
+            tasks,
+            traces_dir,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +152,7 @@ impl AppState {
             overlay_full: AtomicBool::new(true),
             overlay_visible: AtomicBool::new(false),
             overlay_gen: AtomicU64::new(0),
+            traces: Mutex::new(VecDeque::new()),
             live: Mutex::new(Live {
                 instruction: String::new(),
                 status: AgentStatus::Idle,

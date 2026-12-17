@@ -100,6 +100,42 @@ Keys are looked up in this order: given explicitly, environment variable, system
 keychain. OpenRouter sign-in uses OAuth with PKCE and a one-shot local callback
 server; the resulting key goes to the keychain.
 
+## Timing traces
+
+`swoop-core/src/trace.rs` records where each task's time goes. The agent owns a
+`Recorder` for the whole task and adds **spans** on one monotonic timeline:
+
+| Stage | What it covers |
+|---|---|
+| `capture` | waiting for a fresh frame, grabbing it, encoding the JPEG |
+| `settle` | waiting for the screen to stop changing after actions |
+| `request` | building the request and waiting for the response headers |
+| `model` | the streamed reply until each tool call is complete |
+| `pointer` | the visible mouse glide |
+| `input` | the click, keys or typing itself |
+| `wait` | the model's own `wait` action |
+| `confirm` | waiting for you to allow or deny a risky action |
+| `paused` | time while you held the task paused |
+| `other` | everything else in the loop (the remainder) |
+
+Each turn also gets a `TurnTrace`: frame size and timings, request build time,
+time to headers, time to first token, when each tool call became ready and how long
+it ran, image count and bytes, and token usage. Providers report what they can:
+`StreamEvent::Request` (from `http::post_sse`) and `StreamEvent::Usage` (Anthropic's
+`message_start`/`message_delta`, OpenAI-compatible `stream_options.include_usage`).
+The executor returns an `ExecReport` that splits pointer time from input time.
+
+When the task ends, `Recorder::finish` produces a `TaskTrace` and the agent hands it to
+`Ui::trace`. The CLI prints `summary_line()` (and `table()` with `--timings`); the
+desktop app keeps the last 20 in memory for the Speed section and emits
+`swoop:trace`. Either saves it with `swoop_runtime::save_trace` when traces are on.
+`to_chrome_trace()` turns it into Chrome trace events for Perfetto.
+
+"Swoop's own time" (`overhead_ms`) is capture + input + other + request building: the
+part Swoop controls, as opposed to the model, the pointer animation, settling and
+you. Traces store lengths and labels only: never frames, the instruction or typed
+text (`action_label` turns typing into `type N chars`).
+
 ## The desktop app
 
 `apps/desktop/src-tauri` wraps the runtime:
@@ -112,7 +148,9 @@ server; the resulting key goes to the keychain.
   On macOS and Windows it is excluded from capture (`content_protected`). Without a
   compositor (some Linux setups) it becomes a small status window that moves away
   when Swoop needs to click under it.
-- `settings` window: provider, key or sign-in, model, behavior, colors.
+- `settings` window: provider, key or sign-in, model, behavior, colors, and the
+  Speed section (`speed` command). `swoop-desktop --settings` opens it, also when
+  Swoop is already running.
 - `TauriUi` implements `swoop_core::Ui` by emitting events (`swoop:status`,
   `swoop:action`, `swoop:annotate`, `swoop:say`, `swoop:confirm`, `swoop:finished`…)
   that the React pages render. The backend also keeps the current task's state, so a

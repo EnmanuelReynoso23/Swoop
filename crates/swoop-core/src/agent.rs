@@ -9,7 +9,7 @@
 //!    and anything the person said meanwhile, and loop.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use serde::Serialize;
@@ -22,6 +22,9 @@ use crate::message::{Message, ToolCall, ToolResult};
 use crate::prompt::{system_prompt, PromptContext};
 use crate::provider::{ModelRequest, Provider, StreamEvent};
 use crate::tools::{tool_specs, ToolSpec};
+use crate::trace::{
+    action_label, frame_info, CallTrace, FrameInfo, Pricing, Recorder, Stage, TaskTrace,
+};
 use crate::traits::{
     AgentStatus, ConfirmMode, ConfirmRequest, Executor, Policy, Screen, Ui, Verdict,
 };
@@ -38,6 +41,8 @@ pub struct AgentConfig {
     pub platform: Platform,
     /// Conversation messages kept across tasks (trimmed at task boundaries).
     pub max_history: usize,
+    /// Model prices, to estimate the cost of each task in its trace.
+    pub pricing: Option<Pricing>,
 }
 
 impl Default for AgentConfig {
@@ -52,6 +57,7 @@ impl Default for AgentConfig {
             language: None,
             platform: Platform::current(),
             max_history: 60,
+            pricing: None,
         }
     }
 }
@@ -66,6 +72,19 @@ pub enum TaskOutcome {
     Cancelled,
     StepLimit,
     Failed(String),
+}
+
+impl TaskOutcome {
+    /// A short name for traces and logs.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            TaskOutcome::Completed(_) => "completed",
+            TaskOutcome::Answered(_) => "answered",
+            TaskOutcome::Cancelled => "cancelled",
+            TaskOutcome::StepLimit => "step_limit",
+            TaskOutcome::Failed(_) => "failed",
+        }
+    }
 }
 
 enum CallOutcome {
@@ -84,6 +103,7 @@ pub struct Agent {
     control: Arc<Control>,
     tools: Vec<ToolSpec>,
     history: Vec<Message>,
+    last_trace: Option<TaskTrace>,
 }
 
 impl Agent {
@@ -106,11 +126,17 @@ impl Agent {
             control,
             tools: tool_specs(),
             history: Vec::new(),
+            last_trace: None,
         }
     }
 
     pub fn history(&self) -> &[Message] {
         &self.history
+    }
+
+    /// The trace of the most recent task.
+    pub fn last_trace(&self) -> Option<&TaskTrace> {
+        self.last_trace.as_ref()
     }
 
     pub fn clear_history(&mut self) {
@@ -139,9 +165,11 @@ impl Agent {
     ) -> TaskOutcome {
         self.control.begin_task();
         self.screen.set_active(true);
-        let outcome = self.run_inner(instruction, inbox).await;
+        let mut rec = Recorder::start(self.provider.id(), instruction.chars().count());
+        let outcome = self.run_inner(instruction, inbox, &mut rec).await;
         self.screen.set_active(false);
         self.control.end_task();
+        let trace = rec.finish(outcome.kind().to_string(), self.cfg.pricing);
         let status = match &outcome {
             TaskOutcome::Completed(_) | TaskOutcome::Answered(_) => AgentStatus::Done,
             TaskOutcome::Cancelled => AgentStatus::Cancelled,
@@ -149,6 +177,9 @@ impl Agent {
         };
         self.ui.status(status, "");
         self.ui.task_finished(&outcome);
+        tracing::debug!("task trace: {}", trace.summary_line());
+        self.ui.trace(&trace);
+        self.last_trace = Some(trace);
         outcome
     }
 
@@ -156,12 +187,13 @@ impl Agent {
         &mut self,
         instruction: String,
         inbox: &mut UnboundedReceiver<String>,
+        rec: &mut Recorder,
     ) -> TaskOutcome {
         self.trim_history();
         self.ui.status(AgentStatus::Thinking, "");
-        let mut frame = match self.screen.fresh().await {
+        let (mut frame, mut observed) = match self.observe(rec, false).await {
             Ok(f) => f,
-            Err(e) => return TaskOutcome::Failed(format!("screen capture failed: {e}")),
+            Err(e) => return TaskOutcome::Failed(e),
         };
         self.history.push(Message::User {
             text: instruction,
@@ -170,10 +202,12 @@ impl Agent {
         let mut inbox_open = true;
 
         for _step in 0..self.cfg.max_steps {
-            if !self.wait_if_paused().await {
+            if !self.wait_if_paused(rec).await {
                 return TaskOutcome::Cancelled;
             }
             self.ui.status(AgentStatus::Thinking, "");
+            rec.begin_turn(observed.0, std::mem::take(&mut observed.1));
+            let request_start = Instant::now();
 
             let system = self.system_prompt(&frame);
             let request = ModelRequest {
@@ -187,10 +221,21 @@ impl Agent {
                 r = self.provider.stream(request) => r,
                 _ = self.control.cancelled() => return TaskOutcome::Cancelled,
             };
+            let headers_at = Instant::now();
+            rec.span(Stage::Request, request_start, headers_at, "");
+            let since_request = |at: Instant| (at - request_start).as_secs_f64() * 1000.0;
+            let request_start_ms = rec.since_start(request_start);
+            if let Some(t) = rec.turn_mut() {
+                t.request_start_ms = request_start_ms;
+                t.headers_ms = since_request(headers_at);
+            }
             let mut stream = match stream {
                 Ok(s) => s,
                 Err(e) => return TaskOutcome::Failed(e.to_string()),
             };
+            // Start of the current stretch of waiting for the model.
+            let mut model_wait = headers_at;
+            let mut finished = false;
 
             let mut text = String::new();
             let mut calls: Vec<ToolCall> = Vec::new();
@@ -212,8 +257,27 @@ impl Agent {
                     }
                     ev = stream.next() => ev,
                 };
+                let got = Instant::now();
                 match event {
-                    None | Some(Ok(StreamEvent::Finished { .. })) => break,
+                    None => break,
+                    Some(Ok(StreamEvent::Finished { .. })) => {
+                        finished = true;
+                        break;
+                    }
+                    Some(Ok(StreamEvent::Request(stats))) => {
+                        if let Some(t) = rec.turn_mut() {
+                            t.build_ms = stats.build.as_secs_f64() * 1000.0;
+                            t.headers_ms = (stats.build + stats.headers).as_secs_f64() * 1000.0;
+                            t.body_bytes = stats.body_bytes;
+                            t.images = stats.images;
+                            t.image_bytes = stats.image_bytes;
+                        }
+                    }
+                    Some(Ok(StreamEvent::Usage(u))) => {
+                        if let Some(t) = rec.turn_mut() {
+                            t.usage.merge_max(&u);
+                        }
+                    }
                     Some(Err(e)) => {
                         if calls.is_empty() && text.is_empty() {
                             return TaskOutcome::Failed(e.to_string());
@@ -222,32 +286,73 @@ impl Agent {
                         break;
                     }
                     Some(Ok(StreamEvent::TextDelta(t))) => {
+                        if let Some(turn) = rec.turn_mut() {
+                            turn.ttft_ms.get_or_insert(since_request(got));
+                        }
                         self.ui.assistant_text(&t);
                         text.push_str(&t);
                     }
                     Some(Ok(StreamEvent::ToolCall(call))) => {
+                        rec.span(Stage::Model, model_wait, got, "");
+                        if let Some(turn) = rec.turn_mut() {
+                            turn.ttft_ms.get_or_insert(since_request(got));
+                            turn.first_call_ms.get_or_insert(since_request(got));
+                        }
                         calls.push(call.clone());
                         if done.is_some() {
                             results.push(ToolResult::error(
                                 &call.id,
                                 "skipped: the task was already marked done",
                             ));
+                            model_wait = Instant::now();
                             continue;
                         }
-                        match self.handle_call(&call, &frame).await {
-                            CallOutcome::Continue(r) => results.push(r),
+                        let outcome = self.handle_call(&call, &frame, rec).await;
+                        let handled = Instant::now();
+                        let (result, stop) = match outcome {
+                            CallOutcome::Continue(r) => (r, false),
                             CallOutcome::Done(summary, r) => {
-                                results.push(r);
                                 done = Some(summary);
+                                (r, false)
                             }
                             CallOutcome::Cancelled(r) => {
-                                results.push(r);
                                 cancelled = true;
-                                break;
+                                (r, true)
                             }
+                        };
+                        if let Some(turn) = rec.turn_mut() {
+                            turn.calls.push(CallTrace {
+                                name: call.name.clone(),
+                                ready_ms: since_request(got),
+                                handle_ms: (handled - got).as_secs_f64() * 1000.0,
+                                ok: !result.is_error,
+                            });
+                        }
+                        results.push(result);
+                        model_wait = handled;
+                        if stop {
+                            break;
                         }
                     }
                 }
+            }
+            if finished {
+                // Some providers report token usage just after the final event.
+                let _ = tokio::time::timeout(Duration::from_millis(150), async {
+                    while let Some(Ok(ev)) = stream.next().await {
+                        if let StreamEvent::Usage(u) = ev {
+                            if let Some(t) = rec.turn_mut() {
+                                t.usage.merge_max(&u);
+                            }
+                        }
+                    }
+                })
+                .await;
+            }
+            let stream_end = Instant::now();
+            rec.span(Stage::Model, model_wait, stream_end, "");
+            if let Some(t) = rec.turn_mut() {
+                t.stream_ms = since_request(stream_end);
             }
             drop(stream);
 
@@ -290,9 +395,9 @@ impl Agent {
                 if notes.is_empty() {
                     return TaskOutcome::Answered(text);
                 }
-                frame = match self.screen.fresh().await {
+                (frame, observed) = match self.observe(rec, false).await {
                     Ok(f) => f,
-                    Err(e) => return TaskOutcome::Failed(format!("screen capture failed: {e}")),
+                    Err(e) => return TaskOutcome::Failed(e),
                 };
                 self.history.push(Message::User {
                     text: notes.join("\n"),
@@ -302,9 +407,9 @@ impl Agent {
             }
 
             self.ui.status(AgentStatus::Observing, "");
-            frame = match self.screen.settled(self.cfg.settle_timeout).await {
+            (frame, observed) = match self.observe(rec, true).await {
                 Ok(f) => f,
-                Err(e) => return TaskOutcome::Failed(format!("screen capture failed: {e}")),
+                Err(e) => return TaskOutcome::Failed(e),
             };
             let note =
                 (!notes.is_empty()).then(|| format!("The person said: {}", notes.join("\n")));
@@ -317,7 +422,32 @@ impl Agent {
         TaskOutcome::StepLimit
     }
 
-    async fn handle_call(&self, call: &ToolCall, frame: &Frame) -> CallOutcome {
+    /// Take the screenshot for the next turn: a fresh one, or once the screen has
+    /// settled after actions. Returns the frame and when the observation started.
+    async fn observe(
+        &self,
+        rec: &mut Recorder,
+        settle: bool,
+    ) -> Result<(Frame, (Instant, FrameInfo)), String> {
+        let start = Instant::now();
+        let frame = if settle {
+            self.screen.settled(self.cfg.settle_timeout).await
+        } else {
+            self.screen.fresh().await
+        }
+        .map_err(|e| format!("screen capture failed: {e}"))?;
+        let end = Instant::now();
+        let (stage, kind) = if settle {
+            (Stage::Settle, "settle")
+        } else {
+            (Stage::Capture, "fresh")
+        };
+        rec.span(stage, start, end, "");
+        let info = frame_info(&frame, end - start, kind);
+        Ok((frame, (start, info)))
+    }
+
+    async fn handle_call(&self, call: &ToolCall, frame: &Frame, rec: &mut Recorder) -> CallOutcome {
         let action = match Action::from_tool_call(&call.name, &call.args, self.cfg.platform) {
             Ok(a) => a,
             Err(e) => {
@@ -344,9 +474,14 @@ impl Agent {
             }
             Action::Wait { seconds } => {
                 self.ui.status(AgentStatus::Acting, &action.describe());
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs_f64(*seconds)) => {}
-                    _ = self.control.cancelled() => return CallOutcome::Cancelled(ToolResult::error(&call.id, "cancelled")),
+                let start = Instant::now();
+                let cancelled = tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs_f64(*seconds)) => false,
+                    _ = self.control.cancelled() => true,
+                };
+                rec.span(Stage::Wait, start, Instant::now(), "");
+                if cancelled {
+                    return CallOutcome::Cancelled(ToolResult::error(&call.id, "cancelled"));
                 }
                 return CallOutcome::Continue(ToolResult::ok(
                     &call.id,
@@ -364,30 +499,52 @@ impl Agent {
                     format!("Blocked by Swoop's safety policy: {reason}. Do not work around this; tell the person."),
                 ));
             }
-            Verdict::Confirm(reason) => match self.confirm(&action, reason).await {
-                Some(true) => {}
-                Some(false) => {
-                    return CallOutcome::Continue(ToolResult::error(
+            Verdict::Confirm(reason) => {
+                let start = Instant::now();
+                let decision = self.confirm(&action, reason).await;
+                rec.span(Stage::Confirm, start, Instant::now(), action_label(&action));
+                match decision {
+                    Some(true) => {}
+                    Some(false) => {
+                        return CallOutcome::Continue(ToolResult::error(
                         &call.id,
                         "The person declined this action. Do not retry it; ask them what to do instead.",
                     ));
+                    }
+                    None => {
+                        return CallOutcome::Cancelled(ToolResult::error(&call.id, "cancelled"))
+                    }
                 }
-                None => return CallOutcome::Cancelled(ToolResult::error(&call.id, "cancelled")),
-            },
+            }
         }
 
-        if !self.wait_if_paused().await {
+        if !self.wait_if_paused(rec).await {
             return CallOutcome::Cancelled(ToolResult::error(&call.id, "cancelled"));
         }
 
         self.ui.status(AgentStatus::Acting, &action.describe());
         self.ui.action(&action);
-        tokio::select! {
-            r = self.executor.execute(&action) => match r {
-                Ok(()) => CallOutcome::Continue(ToolResult::ok(&call.id, "ok")),
-                Err(e) => CallOutcome::Continue(ToolResult::error(&call.id, format!("failed: {e}"))),
-            },
-            _ = self.control.cancelled() => CallOutcome::Cancelled(ToolResult::error(&call.id, "cancelled")),
+        let label = action_label(&action);
+        let start = Instant::now();
+        let result = tokio::select! {
+            r = self.executor.execute(&action) => Some(r),
+            _ = self.control.cancelled() => None,
+        };
+        let end = Instant::now();
+        let pointer = match &result {
+            Some(Ok(report)) => report.pointer.min(end - start),
+            _ => Duration::ZERO,
+        };
+        if !pointer.is_zero() {
+            rec.span(Stage::Pointer, start, start + pointer, label.clone());
+        }
+        rec.span(Stage::Input, start + pointer, end, label);
+        match result {
+            Some(Ok(_)) => CallOutcome::Continue(ToolResult::ok(&call.id, "ok")),
+            Some(Err(e)) => {
+                CallOutcome::Continue(ToolResult::error(&call.id, format!("failed: {e}")))
+            }
+            None => CallOutcome::Cancelled(ToolResult::error(&call.id, "cancelled")),
         }
     }
 
@@ -421,7 +578,7 @@ impl Agent {
         }
     }
 
-    async fn wait_if_paused(&self) -> bool {
+    async fn wait_if_paused(&self, rec: &mut Recorder) -> bool {
         if self.control.is_cancelled() {
             return false;
         }
@@ -430,7 +587,10 @@ impl Agent {
                 AgentStatus::Paused,
                 "You have control. Swoop continues when you stop moving the mouse.",
             );
-            if !self.control.wait_while_paused().await {
+            let start = Instant::now();
+            let resumed = self.control.wait_while_paused().await;
+            rec.span(Stage::Paused, start, Instant::now(), "");
+            if !resumed {
                 return false;
             }
             self.ui.status(AgentStatus::Thinking, "");
@@ -587,6 +747,80 @@ mod tests {
         assert_eq!(times.len(), 2);
         // First action ran before the second tool call was even generated.
         assert!(times[0] < emitted[1], "{times:?} vs {emitted:?}");
+    }
+
+    #[tokio::test]
+    async fn records_a_trace_of_every_stage() {
+        use crate::trace::{RequestStats, Usage};
+        let mut c = cfg();
+        c.pricing = Some(Pricing {
+            input: 1.0,
+            output: 2.0,
+            cache_read: None,
+        });
+        let mut r = rig(
+            vec![
+                vec![
+                    ScriptStep::Event(StreamEvent::Request(RequestStats {
+                        build: Duration::from_millis(2),
+                        headers: Duration::from_millis(30),
+                        body_bytes: 5000,
+                        images: 1,
+                        image_bytes: 4000,
+                    })),
+                    ScriptStep::Delay(Duration::from_millis(80)),
+                    ScriptStep::Text("ok".into()),
+                    ScriptStep::Delay(Duration::from_millis(40)),
+                    call("1", "type_text", json!({"text": "secret words"})),
+                    call("2", "wait", json!({"seconds": 0.05})),
+                    ScriptStep::Event(StreamEvent::Finished { stop_reason: None }),
+                    // Arrives after the final event, like OpenAI's usage chunk.
+                    ScriptStep::Event(StreamEvent::Usage(Usage {
+                        input_tokens: 1000,
+                        output_tokens: 50,
+                        ..Default::default()
+                    })),
+                ],
+                vec![call("3", "done", json!({"summary": "ok"}))],
+            ],
+            Arc::new(AllowAll),
+            c,
+        );
+        let (_tx, mut rx) = unbounded_channel();
+        r.agent.run_task("type it".into(), &mut rx).await;
+        let t = r.agent.last_trace().expect("trace").clone();
+
+        assert_eq!(t.outcome, "completed");
+        assert_eq!(t.instruction_chars, 7);
+        assert_eq!(t.turns.len(), 2);
+        let first = &t.turns[0];
+        assert_eq!(first.frame.kind, "fresh");
+        assert_eq!(t.turns[1].frame.kind, "settle");
+        assert_eq!(
+            (first.images, first.image_bytes, first.body_bytes),
+            (1, 4000, 5000)
+        );
+        assert!(first.ttft_ms.unwrap() >= 80.0, "{first:?}");
+        assert!(first.first_call_ms.unwrap() >= 120.0, "{first:?}");
+        assert_eq!(first.calls.len(), 2);
+        assert_eq!(
+            first.usage.input_tokens, 1000,
+            "usage after Finished is kept"
+        );
+        assert_eq!(t.usage.output_tokens, 50);
+        assert!((t.cost_usd.unwrap() - 0.0011).abs() < 1e-9);
+
+        let totals = t.stage_totals();
+        assert!(totals["model"] >= 120.0, "{totals:?}");
+        assert!(totals["wait"] >= 50.0, "{totals:?}");
+        assert!(totals.contains_key("settle"));
+        let sum: f64 = totals.values().sum();
+        assert!((sum - t.total_ms).abs() < 0.01, "stages cover the task");
+        // Typed text never lands in a trace.
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(!json.contains("secret"), "{json}");
+        assert!(json.contains("type 12 chars"));
+        assert!(r.ui.events().iter().any(|e| e.starts_with("finished:")));
     }
 
     #[tokio::test]

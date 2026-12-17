@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, RgbaImage};
-use swoop_core::{Frame, Rect, Screen};
+use swoop_core::{Frame, FrameTiming, Rect, Screen};
 
 pub const THUMB_W: u32 = 96;
 pub const THUMB_H: u32 = 54;
@@ -87,6 +87,8 @@ impl Grabber for XcapGrabber {
 struct Raw {
     seq: u64,
     at: Instant,
+    /// How long the grab took.
+    grab: Duration,
     image: Arc<RgbaImage>,
     monitor: Rect,
     thumb: Arc<Vec<u8>>,
@@ -229,11 +231,13 @@ impl CaptureScreen {
                             }
                         }
                     }
+                    let grab_start = Instant::now();
                     match grabber.as_mut().expect("set above").grab() {
                         Ok((img, monitor)) => {
                             let raw = Raw {
                                 seq: shared.seq.fetch_add(1, Ordering::SeqCst) + 1,
                                 at: Instant::now(),
+                                grab: grab_start.elapsed(),
                                 thumb: Arc::new(thumbnail(&img)),
                                 image: Arc::new(img),
                                 monitor,
@@ -296,10 +300,12 @@ impl CaptureScreen {
             }
         }
         let mut g = (self.factory)()?;
+        let grab_start = Instant::now();
         let (img, monitor) = g.grab()?;
         let raw = Raw {
             seq: self.shared.seq.fetch_add(1, Ordering::SeqCst) + 1,
             at: Instant::now(),
+            grab: grab_start.elapsed(),
             thumb: Arc::new(thumbnail(&img)),
             image: Arc::new(img),
             monitor,
@@ -309,14 +315,16 @@ impl CaptureScreen {
     }
 
     fn encode(&self, raw: &Raw) -> Result<Frame, String> {
-        encode_frame(
+        let mut frame = encode_frame(
             raw.seq,
             raw.at,
             &raw.image,
             raw.monitor,
             self.cfg.max_width,
             self.cfg.jpeg_quality,
-        )
+        )?;
+        frame.timing.grab = raw.grab;
+        Ok(frame)
     }
 
     fn fresh_blocking(&self) -> Result<Frame, String> {
@@ -365,6 +373,7 @@ pub fn encode_frame(
     max_width: u32,
     quality: u8,
 ) -> Result<Frame, String> {
+    let started = Instant::now();
     let (w, h) = img.dimensions();
     let scaled;
     let src = if w > max_width {
@@ -391,6 +400,10 @@ pub fn encode_frame(
         monitor,
         captured_at: at,
         jpeg: Arc::new(buf.into_inner()),
+        timing: FrameTiming {
+            grab: Duration::ZERO,
+            encode: started.elapsed(),
+        },
     })
 }
 

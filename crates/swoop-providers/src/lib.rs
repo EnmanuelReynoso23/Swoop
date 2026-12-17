@@ -135,6 +135,7 @@ pub fn build(spec: &ProviderSpec) -> Result<ResolvedProvider, ProviderError> {
                 model: model.clone(),
                 max_tokens_field: p.max_tokens_field,
                 extra_headers,
+                stream_usage: p.stream_usage,
             })
         }
     };

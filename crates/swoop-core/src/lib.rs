@@ -7,6 +7,7 @@
 //! * [`control`]: shared, thread-safe signals (stop, pause on user takeover, confirmations).
 //! * [`traits`]: the seams (`Provider`, `Screen`, `Executor`, `Policy`, `Ui`) that the
 //!   other crates implement.
+//! * [`trace`]: timing traces, so every millisecond of a task is accounted for.
 //! * [`agent`]: the streaming agent loop. Actions execute the moment each tool call is
 //!   complete, while the model is still generating the rest of its answer.
 //!
@@ -22,13 +23,17 @@ pub mod prompt;
 pub mod provider;
 pub mod testing;
 pub mod tools;
+pub mod trace;
 pub mod traits;
 
 pub use action::{Action, Annotation, Key, MouseButton, Platform, Shape};
 pub use agent::{Agent, AgentConfig, TaskOutcome};
 pub use control::Control;
-pub use geometry::{CoordMode, Frame, Point, Rect};
+pub use geometry::{CoordMode, Frame, FrameTiming, Point, Rect};
 pub use message::{Message, ToolCall, ToolResult};
 pub use provider::{EventStream, ModelRequest, Provider, ProviderError, StreamEvent};
 pub use tools::ToolSpec;
-pub use traits::{AgentStatus, ConfirmMode, ConfirmRequest, Executor, Policy, Screen, Ui, Verdict};
+pub use trace::{Pricing, RequestStats, Stage, TaskTrace, Usage};
+pub use traits::{
+    AgentStatus, ConfirmMode, ConfirmRequest, ExecReport, Executor, Policy, Screen, Ui, Verdict,
+};

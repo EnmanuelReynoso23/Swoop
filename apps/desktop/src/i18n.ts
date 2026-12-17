@@ -73,6 +73,35 @@ const en = {
   check: "Check setup",
   ready: (m: string) => `Ready: ${m}`,
   warnings: "Notes",
+  // Speed
+  sectionSpeed: "Speed",
+  speedHelp:
+    "How long your recent tasks took and where the time went. Measured on this computer; nothing is sent anywhere.",
+  noTasks: "No tasks yet. Run one and its timings appear here.",
+  p50: "Typical task (p50)",
+  p95: "Slowest 5% (p95)",
+  firstAction: "To first action",
+  ownTime: "Swoop's own time",
+  groups: {
+    model: "Model",
+    screen: "Screen",
+    hands: "Mouse & keys",
+    waiting: "Waiting",
+    swoop: "Swoop",
+  } as Record<string, string>,
+  showTable: "Table",
+  showChart: "Chart",
+  colTotal: "Total",
+  colTurns: "Turns",
+  colTokens: "Tokens",
+  saveTraces: "Save a timing trace of every task (no screenshots, no typed text)",
+  tracesIn: (p: string) => `Traces are saved in ${p}`,
+  prices: "Model prices (US$ per million tokens)",
+  pricesHelp:
+    "Optional: shows what each task cost. Prices change often; copy them from your provider's pricing page.",
+  priceInput: "Input",
+  priceOutput: "Output",
+  priceCached: "Cached input",
 };
 
 const es: typeof en = {
@@ -147,6 +176,34 @@ const es: typeof en = {
   check: "Revisar instalación",
   ready: (m) => `Listo: ${m}`,
   warnings: "Avisos",
+  sectionSpeed: "Velocidad",
+  speedHelp:
+    "Cuánto tardaron tus últimas tareas y en qué se fue el tiempo. Se mide en esta computadora; no se envía nada.",
+  noTasks: "Todavía no hay tareas. Haz una y sus tiempos aparecen aquí.",
+  p50: "Tarea típica (p50)",
+  p95: "El 5 % más lento (p95)",
+  firstAction: "Hasta la primera acción",
+  ownTime: "Tiempo propio de Swoop",
+  groups: {
+    model: "Modelo",
+    screen: "Pantalla",
+    hands: "Mouse y teclado",
+    waiting: "Esperas",
+    swoop: "Swoop",
+  },
+  showTable: "Tabla",
+  showChart: "Gráfico",
+  colTotal: "Total",
+  colTurns: "Turnos",
+  colTokens: "Tokens",
+  saveTraces: "Guardar una traza de tiempos de cada tarea (sin capturas ni texto escrito)",
+  tracesIn: (p) => `Las trazas se guardan en ${p}`,
+  prices: "Precios del modelo (US$ por millón de tokens)",
+  pricesHelp:
+    "Opcional: muestra cuánto costó cada tarea. Los precios cambian seguido; cópialos de la página de precios de tu proveedor.",
+  priceInput: "Entrada",
+  priceOutput: "Salida",
+  priceCached: "Entrada en caché",
 };
 
 export const t: typeof en = (navigator.language || "en").toLowerCase().startsWith("es") ? es : en;

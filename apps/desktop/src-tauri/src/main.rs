@@ -25,8 +25,14 @@ fn main() {
         .init();
 
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            windows::show_hud(app);
+        // Launching Swoop again shows the running one: `swoop-desktop --settings`
+        // opens its settings (handy for launchers), anything else the command bar.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if wants_settings(&args) {
+                windows::open_settings(app);
+            } else {
+                windows::show_hud(app);
+            }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -47,6 +53,7 @@ fn main() {
             commands::login_openrouter,
             commands::open_key_page,
             commands::doctor,
+            commands::speed,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -65,7 +72,8 @@ fn main() {
             tauri::async_runtime::block_on(async { state::start_runtime(&handle) });
             windows::spawn_region_watcher(handle.clone());
 
-            if app.state::<AppState>().handle().is_some() {
+            let args: Vec<String> = std::env::args().collect();
+            if app.state::<AppState>().handle().is_some() && !wants_settings(&args) {
                 windows::show_hud(&handle);
             } else {
                 windows::open_settings(&handle);
@@ -203,4 +211,8 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     }
     tray.build(app)?;
     Ok(())
+}
+
+fn wants_settings(args: &[String]) -> bool {
+    args.iter().skip(1).any(|a| a == "--settings")
 }

@@ -19,14 +19,37 @@ use crate::http::{status_error, HttpClient};
 
 pub const KEYCHAIN_SERVICE: &str = "dev.swoop.app";
 
+/// How long a keychain read may take. A locked or misconfigured Secret Service
+/// can block for a long time (or forever, waiting on an unlock prompt nobody
+/// sees); Swoop must still start.
+const KEYCHAIN_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Read an API key saved in the OS keychain (macOS Keychain, Windows Credential
-/// Manager, Secret Service on Linux). Returns `None` if absent or unavailable.
+/// Manager, Secret Service on Linux). Returns `None` if absent, unavailable, or
+/// if the keychain does not answer within a few seconds.
 pub fn stored_key(preset_id: &str) -> Option<String> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, preset_id)
-        .ok()?
-        .get_password()
-        .ok()
-        .filter(|k| !k.is_empty())
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = preset_id.to_string();
+    std::thread::Builder::new()
+        .name("swoop-keychain".into())
+        .spawn(move || {
+            let key = keyring::Entry::new(KEYCHAIN_SERVICE, &id)
+                .ok()
+                .and_then(|e| e.get_password().ok())
+                .filter(|k| !k.is_empty());
+            let _ = tx.send(key);
+        })
+        .ok()?;
+    match rx.recv_timeout(KEYCHAIN_READ_TIMEOUT) {
+        Ok(key) => key,
+        Err(_) => {
+            tracing::warn!(
+                "the system keychain did not answer within {KEYCHAIN_READ_TIMEOUT:?}; \
+                 continuing without a stored key for {preset_id}"
+            );
+            None
+        }
+    }
 }
 
 pub fn store_key(preset_id: &str, key: &str) -> Result<(), String> {

@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::action::{Action, Annotation};
 use crate::agent::TaskOutcome;
 use crate::geometry::Frame;
+use crate::trace::TaskTrace;
 
 /// Source of screen frames.
 #[async_trait]
@@ -22,10 +23,19 @@ pub trait Screen: Send + Sync {
     fn set_active(&self, _active: bool) {}
 }
 
+/// Where an action's execution time went.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExecReport {
+    /// Moving the pointer to the target (the visible glide).
+    pub pointer: Duration,
+    /// Pressing buttons and keys, typing, scrolling.
+    pub input: Duration,
+}
+
 /// Performs input. Coordinates are already in OS input space.
 #[async_trait]
 pub trait Executor: Send + Sync {
-    async fn execute(&self, action: &Action) -> Result<(), String>;
+    async fn execute(&self, action: &Action) -> Result<ExecReport, String>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,4 +106,7 @@ pub trait Ui: Send + Sync {
     fn confirm_requested(&self, request: &ConfirmRequest);
     fn confirm_resolved(&self, approved: bool);
     fn task_finished(&self, outcome: &TaskOutcome);
+    /// Timings and token usage of the task that just finished. Called right after
+    /// [`Ui::task_finished`].
+    fn trace(&self, _trace: &TaskTrace) {}
 }

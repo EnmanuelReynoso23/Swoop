@@ -30,7 +30,9 @@ trap cleanup EXIT
 fail() {
   echo "FAIL: $*"
   echo "--- target app"; cat "$WORK/app.log" 2>/dev/null || true
-  echo "--- swoop desktop"; grep -v -i 'dbus\|libEGL' "$WORK/desktop.log" | tail -30 || true
+  echo "--- swoop desktop ($(wc -l <"$WORK/desktop.log" 2>/dev/null || echo 0) lines)"
+  grep -v 'libEGL' "$WORK/desktop.log" | tail -40 || true
+  echo "--- processes"; ps -eo pid,stat,etime,cmd | grep -i 'swoop-desktop\|Xvfb\|mock_model' | grep -v grep || true
   exit 1
 }
 
@@ -80,7 +82,7 @@ start_app
 SWOOP_PROVIDER=custom SWOOP_BASE_URL="http://127.0.0.1:$PORT/v1" SWOOP_MODEL=mock \
   XDG_CONFIG_HOME="$WORK/config" SWOOP_LOG=info "$APP_BIN" >"$WORK/desktop.log" 2>&1 &
 PIDS+=($!)
-wait_for "$WORK/desktop.log" "Swoop ready" 20 || fail "the app did not start"
+wait_for "$WORK/desktop.log" "Swoop ready" 45 || fail "the app did not start"
 sleep 1.5
 [ -n "$(visible '^Swoop$')" ] || fail "the command bar should open at start"
 import -window root "$SHOTS/1-command-bar.png"

@@ -6,19 +6,22 @@
 
 pub mod settings;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use swoop_capture::{CaptureConfig, CaptureScreen, XcapGrabber};
 use swoop_core::testing::RecordingExecutor;
-use swoop_core::{Agent, AgentConfig, AgentStatus, Control, Executor, Platform, Screen, Ui};
+use swoop_core::{
+    Agent, AgentConfig, AgentStatus, Control, Executor, Platform, Screen, TaskTrace, Ui,
+};
 use swoop_input::{
     spawn_monitor, EnigoExecutor, InputConfig, MonitorConfig, MonitorHandle, Signal,
 };
 use swoop_safety::{Level, RulePolicy};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-pub use settings::Settings;
+pub use settings::{traces_dir, Settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -99,7 +102,34 @@ fn agent_config(s: &Settings, coord_mode: swoop_core::CoordMode) -> AgentConfig 
         language: s.language.clone().filter(|l| !l.trim().is_empty()),
         platform: Platform::current(),
         max_history: 60,
+        pricing: s.pricing(),
     }
+}
+
+/// How many trace files to keep; older ones are deleted.
+const MAX_TRACE_FILES: usize = 300;
+
+/// Save a trace as JSON in `dir` and prune old ones. Returns the file path.
+/// Front ends call this from [`Ui::trace`] when [`Settings::traces`] is on.
+pub fn save_trace(dir: &Path, trace: &TaskTrace) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(format!("{}.json", trace.started_unix_ms));
+    let json = serde_json::to_vec_pretty(trace).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect()
+        })
+        .unwrap_or_default();
+    if files.len() > MAX_TRACE_FILES {
+        files.sort();
+        for old in &files[..files.len() - MAX_TRACE_FILES] {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    Ok(path)
 }
 
 fn policy(s: &Settings) -> Arc<RulePolicy> {
@@ -345,6 +375,30 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "{:?}", ui.events());
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    #[test]
+    fn saves_traces_and_keeps_only_the_newest() {
+        let dir = std::env::temp_dir().join(format!("swoop-traces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for i in 0..(MAX_TRACE_FILES as u64 + 3) {
+            let t = TaskTrace {
+                started_unix_ms: 1_000_000 + i,
+                ..Default::default()
+            };
+            save_trace(&dir, &t).unwrap();
+        }
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), MAX_TRACE_FILES);
+        assert_eq!(names[0], "1000003.json", "oldest ones pruned");
+        let back: TaskTrace =
+            serde_json::from_slice(&std::fs::read(dir.join("1000003.json")).unwrap()).unwrap();
+        assert_eq!(back.started_unix_ms, 1_000_003);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

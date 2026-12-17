@@ -1,9 +1,13 @@
 //! Terminal rendering of what Swoop is doing.
 
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
-use swoop_core::{Action, AgentStatus, Annotation, ConfirmMode, ConfirmRequest, TaskOutcome, Ui};
+use swoop_core::{
+    Action, AgentStatus, Annotation, ConfirmMode, ConfirmRequest, TaskOutcome, TaskTrace, Ui,
+};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub const BOLD: &str = "1";
@@ -22,16 +26,29 @@ pub fn paint(code: &str, text: &str) -> String {
     }
 }
 
+/// What to show and keep about each task's timings.
+#[derive(Default)]
+pub struct TraceOptions {
+    /// Print the per-turn table after each task.
+    pub table: bool,
+    /// Save each trace as JSON here.
+    pub dir: Option<PathBuf>,
+}
+
 pub struct TerminalUi {
     finished: UnboundedSender<TaskOutcome>,
     mid_text: AtomicBool,
+    outcome: Mutex<Option<TaskOutcome>>,
+    traces: TraceOptions,
 }
 
 impl TerminalUi {
-    pub fn new(finished: UnboundedSender<TaskOutcome>) -> Self {
+    pub fn new(finished: UnboundedSender<TaskOutcome>, traces: TraceOptions) -> Self {
         Self {
             finished,
             mid_text: AtomicBool::new(false),
+            outcome: Mutex::new(None),
+            traces,
         }
     }
 
@@ -123,6 +140,25 @@ impl Ui for TerminalUi {
             TaskOutcome::StepLimit => self.line(paint(YELLOW, "■ step limit reached")),
             TaskOutcome::Failed(e) => self.line(paint(RED, &format!("✗ {e}"))),
         }
-        let _ = self.finished.send(outcome.clone());
+        // Reported once the trace has been printed (see `trace`).
+        *self.outcome.lock().unwrap() = Some(outcome.clone());
+    }
+
+    fn trace(&self, trace: &TaskTrace) {
+        self.line(paint(DIM, &format!("⏱  {}", trace.summary_line())));
+        if self.traces.table {
+            for l in trace.table().lines() {
+                eprintln!("{}", paint(DIM, &format!("   {l}")));
+            }
+        }
+        if let Some(dir) = &self.traces.dir {
+            match swoop_runtime::save_trace(dir, trace) {
+                Ok(p) => eprintln!("{}", paint(DIM, &format!("   trace: {}", p.display()))),
+                Err(e) => eprintln!("{}", paint(YELLOW, &format!("   cannot save trace: {e}"))),
+            }
+        }
+        if let Some(outcome) = self.outcome.lock().unwrap().take() {
+            let _ = self.finished.send(outcome);
+        }
     }
 }

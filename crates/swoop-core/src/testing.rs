@@ -14,7 +14,7 @@ use crate::agent::TaskOutcome;
 use crate::geometry::{Frame, Rect};
 use crate::message::{frames_to_keep, Message, ToolCall};
 use crate::provider::{EventStream, ModelRequest, Provider, ProviderError, StreamEvent};
-use crate::traits::{AgentStatus, ConfirmRequest, Executor, Screen, Ui};
+use crate::traits::{AgentStatus, ConfirmRequest, ExecReport, Executor, Screen, Ui};
 
 /// One step of a scripted model reply.
 #[derive(Debug, Clone)]
@@ -23,6 +23,8 @@ pub enum ScriptStep {
     Call(ToolCall),
     Delay(Duration),
     Fail(String),
+    /// Any other stream event (usage, request stats).
+    Event(StreamEvent),
 }
 
 pub fn call(id: &str, name: &str, args: Value) -> ScriptStep {
@@ -106,6 +108,7 @@ impl Provider for ScriptedProvider {
                         ScriptStep::Fail(e) => {
                             return Some((Err(ProviderError::Protocol(e)), steps))
                         }
+                        ScriptStep::Event(e) => return Some((Ok(e), steps)),
                     }
                 }
             }
@@ -146,6 +149,7 @@ impl FakeScreen {
             monitor: self.monitor,
             captured_at: Instant::now(),
             jpeg: Arc::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            timing: Default::default(),
         }
     }
 }
@@ -188,12 +192,12 @@ impl RecordingExecutor {
 
 #[async_trait]
 impl Executor for RecordingExecutor {
-    async fn execute(&self, action: &Action) -> Result<(), String> {
+    async fn execute(&self, action: &Action) -> Result<ExecReport, String> {
         self.log
             .lock()
             .unwrap()
             .push((Instant::now(), action.clone()));
-        Ok(())
+        Ok(ExecReport::default())
     }
 }
 

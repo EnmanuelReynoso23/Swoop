@@ -1,11 +1,12 @@
 //! Shared HTTP + SSE plumbing.
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::{Stream, StreamExt};
 use serde_json::Value;
-use swoop_core::{EventStream, ProviderError, StreamEvent};
+use swoop_core::message::kept_images;
+use swoop_core::{EventStream, ModelRequest, ProviderError, RequestStats, StreamEvent};
 
 use crate::sse::SseParser;
 
@@ -80,15 +81,44 @@ pub fn status_error(status: u16, body: &str) -> ProviderError {
     }
 }
 
+/// Measures a request from the moment the provider starts building it.
+pub struct RequestTimer {
+    started: Instant,
+    images: u32,
+    image_bytes: u64,
+}
+
+impl RequestTimer {
+    pub fn start(req: &ModelRequest<'_>) -> Self {
+        let (images, image_bytes) = kept_images(req.messages, req.keep_frames);
+        Self {
+            started: Instant::now(),
+            images,
+            image_bytes,
+        }
+    }
+}
+
 /// POST a JSON body and decode the SSE response into an [`EventStream`].
+/// The stream starts with a [`StreamEvent::Request`] describing how the request went.
 pub async fn post_sse<D: EventDecoder>(
     http: &HttpClient,
     url: &str,
     headers: Vec<(String, String)>,
     body: Value,
     decoder: D,
+    timer: RequestTimer,
 ) -> Result<EventStream, ProviderError> {
-    let mut request = http.inner.post(url).json(&body);
+    let bytes = serde_json::to_vec(&body)
+        .map_err(|e| ProviderError::Protocol(format!("cannot encode request: {e}")))?;
+    drop(body);
+    let body_bytes = bytes.len() as u64;
+    let sent = Instant::now();
+    let mut request = http
+        .inner
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(bytes);
     for (k, v) in headers {
         request = request.header(k, v);
     }
@@ -96,12 +126,42 @@ pub async fn post_sse<D: EventDecoder>(
         .send()
         .await
         .map_err(|e| ProviderError::Network(describe(&e)))?;
+    let stats = RequestStats {
+        build: sent - timer.started,
+        headers: sent.elapsed(),
+        body_bytes,
+        images: timer.images,
+        image_bytes: timer.image_bytes,
+    };
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
         return Err(status_error(status.as_u16(), &text));
     }
-    Ok(Box::pin(decode_sse(response.bytes_stream(), decoder)))
+    let first = futures::stream::once(async move { Ok(StreamEvent::Request(stats)) });
+    Ok(Box::pin(
+        first.chain(decode_sse(response.bytes_stream(), decoder)),
+    ))
+}
+
+/// Open a connection to `url`'s host ahead of time (DNS, TCP, TLS), so the first
+/// real request does not pay for it. Errors are ignored: this is only a hint.
+pub async fn warm_up(http: &HttpClient, url: &str) {
+    let started = Instant::now();
+    let result = http
+        .inner
+        .head(url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await;
+    tracing::debug!(
+        "warm-up {url}: {} in {:?}",
+        match &result {
+            Ok(r) => r.status().to_string(),
+            Err(e) => e.to_string(),
+        },
+        started.elapsed()
+    );
 }
 
 fn describe(e: &reqwest::Error) -> String {

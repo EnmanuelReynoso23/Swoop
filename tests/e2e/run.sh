@@ -39,7 +39,7 @@ start_mock() {
 
 swoop() {
   SWOOP_PROVIDER=custom SWOOP_BASE_URL="http://127.0.0.1:$PORT/v1" SWOOP_MODEL=mock \
-    XDG_CONFIG_HOME="$WORK/config" NO_COLOR=1 "$SWOOP" --speed 3000 "$@"
+    XDG_CONFIG_HOME="$WORK/config" XDG_DATA_HOME="$WORK/data" NO_COLOR=1 "$SWOOP" --speed 3000 "$@"
 }
 
 start_app() {
@@ -58,7 +58,7 @@ start_app
 start_mock click_and_type
 
 START=$(date +%s.%N)
-swoop "press the red button, then type hola mundo in the yellow field" </dev/null >"$WORK/swoop.log" 2>&1 || fail "swoop exited with an error"
+swoop --timings --trace "press the red button, then type hola mundo in the yellow field" </dev/null >"$WORK/swoop.log" 2>&1 || fail "swoop exited with an error"
 END=$(date +%s.%N)
 
 grep -q "clicked" "$WORK/app.log" || fail "the button was not clicked"
@@ -75,6 +75,27 @@ print("   requests ok:", [r["image_size"] for r in reqs])
 EOF
 echo "   app log:"; sed 's/^/     /' "$WORK/app.log"
 printf "   task took %.2fs (2 model turns, 4 actions)\n" "$(echo "$END - $START" | bc)"
+# Every task reports where its time went, and the trace never holds typed text.
+grep -q "⏱  .* · 2 turns · 4 actions · model .* · Swoop .* tokens" "$WORK/swoop.log" || fail "no timing summary"
+grep -q "stages (ms):" "$WORK/swoop.log" || fail "no --timings table"
+grep "⏱" "$WORK/swoop.log" | sed 's/^/   /'
+TRACE="$(ls "$WORK"/data/swoop/traces/*.json 2>/dev/null | head -1)"
+[ -n "$TRACE" ] || fail "no trace file saved"
+! grep -q "hola mundo" "$TRACE" || fail "the trace contains typed text"
+swoop trace "$TRACE" --chrome "$WORK/chrome.json" >/dev/null || fail "swoop trace failed"
+python3 - "$TRACE" "$WORK/chrome.json" <<'EOF' || fail "trace checks"
+import json, sys
+t = json.load(open(sys.argv[1]))
+assert t["outcome"] == "completed" and len(t["turns"]) == 2, t["outcome"]
+assert t["usage"]["input_tokens"] > 0 and t["usage"]["cache_read_tokens"] == 2000, t["usage"]
+stages = {s["stage"] for s in t["spans"]}
+assert {"capture", "request", "model", "pointer", "input", "settle"} <= stages, stages
+assert t["turns"][0]["images"] == 1 and t["turns"][0]["image_bytes"] > 10000, t["turns"][0]
+chrome = json.load(open(sys.argv[2]))
+assert len(chrome["traceEvents"]) > 10
+print("   trace ok:", {k: round(v) for k, v in sorted(
+    {s: sum(x["dur_ms"] for x in t["spans"] if x["stage"] == s) for s in stages}.items())})
+EOF
 kill "$MOCK"; wait "$MOCK" 2>/dev/null || true
 echo "PASS 1"
 

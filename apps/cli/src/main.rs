@@ -4,6 +4,8 @@
 //! swoop "open the calculator and compute 12*34"   # one task
 //! swoop                                            # interactive: type instructions, any time
 //! swoop --dry-run "..."                            # see the real screen, but don't touch it
+//! swoop --timings "..."                            # where every millisecond went
+//! swoop trace [file] [--chrome out.json]           # read a saved trace (Perfetto export)
 //! swoop doctor | providers | login openrouter | key anthropic | config
 //! ```
 
@@ -18,7 +20,7 @@ use swoop_core::{CoordMode, TaskOutcome};
 use swoop_runtime::{doctor, Mode, Runtime, Settings};
 use tokio::sync::mpsc;
 
-use crate::ui::{paint, TerminalUi, BOLD, DIM, GREEN, RED, YELLOW};
+use crate::ui::{paint, TerminalUi, TraceOptions, BOLD, DIM, GREEN, RED, YELLOW};
 
 #[derive(Parser)]
 #[command(
@@ -66,6 +68,12 @@ struct Cli {
     /// Maximum steps per task.
     #[arg(long)]
     max_steps: Option<u32>,
+    /// After each task, print a per-turn timing table.
+    #[arg(long)]
+    timings: bool,
+    /// Save a timing trace of each task (see `swoop trace`).
+    #[arg(long)]
+    trace: bool,
     /// Verbose logs.
     #[arg(long, short = 'v')]
     verbose: bool,
@@ -83,6 +91,14 @@ enum Cmd {
     Key { provider: String },
     /// Show the config file location and current settings.
     Config,
+    /// Show a saved timing trace (the newest one by default).
+    Trace {
+        /// A trace file; defaults to the newest in the traces folder.
+        file: Option<std::path::PathBuf>,
+        /// Write it in Chrome trace format, to open at ui.perfetto.dev.
+        #[arg(long, value_name = "OUT")]
+        chrome: Option<std::path::PathBuf>,
+    },
 }
 
 fn settings_from(cli: &Cli) -> Result<Settings, String> {
@@ -113,6 +129,9 @@ fn settings_from(cli: &Cli) -> Result<Settings, String> {
     }
     if let Some(v) = cli.max_steps {
         s.max_steps = v;
+    }
+    if cli.trace {
+        s.traces = true;
     }
     if let Some(v) = &cli.coords {
         s.coord_mode = Some(match v.to_ascii_lowercase().as_str() {
@@ -154,6 +173,7 @@ fn main() -> ExitCode {
             Some(Cmd::Login { provider }) => cmd_login(&provider).await,
             Some(Cmd::Key { provider }) => cmd_key(&provider),
             Some(Cmd::Config) => cmd_config(&settings),
+            Some(Cmd::Trace { file, chrome }) => cmd_trace(file, chrome),
             None => {
                 let task = cli.task.join(" ");
                 let mode = if cli.dry_run {
@@ -161,7 +181,17 @@ fn main() -> ExitCode {
                 } else {
                     Mode::Live
                 };
-                run(settings, mode, (!task.trim().is_empty()).then_some(task)).await
+                let traces = TraceOptions {
+                    table: cli.timings,
+                    dir: settings.trace_dir(),
+                };
+                run(
+                    settings,
+                    mode,
+                    traces,
+                    (!task.trim().is_empty()).then_some(task),
+                )
+                .await
             }
         }
     })
@@ -282,6 +312,62 @@ fn cmd_key(provider: &str) -> ExitCode {
     }
 }
 
+fn newest_trace() -> Result<std::path::PathBuf, String> {
+    let dir = swoop_runtime::traces_dir().ok_or("no data directory on this system")?;
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .map_err(|_| {
+            format!(
+                "no traces yet in {}. Run a task with --trace, or set traces = true in the config.",
+                dir.display()
+            )
+        })?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    files
+        .pop()
+        .ok_or_else(|| format!("no traces yet in {}", dir.display()))
+}
+
+fn cmd_trace(file: Option<std::path::PathBuf>, chrome: Option<std::path::PathBuf>) -> ExitCode {
+    let result = (|| -> Result<(), String> {
+        let path = match file {
+            Some(f) => f,
+            None => newest_trace()?,
+        };
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let trace: swoop_core::TaskTrace =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("{} {}", paint(DIM, "trace:"), path.display());
+        println!(
+            "{} · {} · {}",
+            trace.model,
+            trace.outcome,
+            trace.summary_line()
+        );
+        print!("{}", trace.table());
+        if let Some(out) = chrome {
+            let json = serde_json::to_vec(&trace.to_chrome_trace()).map_err(|e| e.to_string())?;
+            std::fs::write(&out, json).map_err(|e| format!("{}: {e}", out.display()))?;
+            println!(
+                "{} wrote {} — open it at https://ui.perfetto.dev",
+                paint(GREEN, "✓"),
+                out.display()
+            );
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", paint(RED, &format!("error: {e}")));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_config(settings: &Settings) -> ExitCode {
     match swoop_runtime::settings::config_path() {
         Some(p) => println!("{} {}", paint(DIM, "config file:"), p.display()),
@@ -310,9 +396,14 @@ fn spawn_stdin() -> mpsc::UnboundedReceiver<String> {
     rx
 }
 
-async fn run(settings: Settings, mode: Mode, task: Option<String>) -> ExitCode {
+async fn run(
+    settings: Settings,
+    mode: Mode,
+    traces: TraceOptions,
+    task: Option<String>,
+) -> ExitCode {
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<TaskOutcome>();
-    let ui = Arc::new(TerminalUi::new(done_tx));
+    let ui = Arc::new(TerminalUi::new(done_tx, traces));
     let runtime = match Runtime::start(&settings, ui.clone(), mode) {
         Ok(r) => r,
         Err(e) => {

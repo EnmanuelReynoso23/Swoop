@@ -140,6 +140,46 @@ Las pruebas de punta a punta levantan una pantalla virtual, una app con un botó
 posición al azar, y un modelo simulado que de verdad mira las capturas de Swoop para
 encontrarlo.
 
+## Medir la velocidad
+
+Swoop mide cada tarea: cada captura, cada respuesta del modelo, cada movimiento del
+puntero y cada espera a que la pantalla se quede quieta. También guarda los tokens
+que informa el modelo.
+
+```bash
+swoop --timings "abre la calculadora"   # línea de resumen y una tabla con cada etapa
+swoop --trace "abre la calculadora"     # además guarda la traza en un archivo
+swoop trace                             # muestra la última traza guardada
+swoop trace --chrome tarea.json         # la exporta; abre tarea.json en ui.perfetto.dev
+```
+
+Cada tarea termina con una línea así:
+
+```
+⏱  1.0 s · 2 turns · 4 actions · model 227 ms · settle 245 ms · pointer 448 ms · Swoop 113 ms · 6.1k tokens
+```
+
+La cifra **Swoop** es el tiempo propio de Swoop: capturar la pantalla, codificar el
+JPEG, armar el pedido, los clics y la escritura, y el resto del loop. La espera al
+modelo, el desplazamiento del puntero, la espera a que la pantalla se asiente y tus
+confirmaciones se cuentan aparte.
+
+- **App de escritorio:** la píldora dice cuánto tardó cada tarea ("Listo · 1.0 s"). La
+  sección **Velocidad** de los ajustes (`swoop-desktop --settings`) muestra las
+  últimas 20 tareas: el tiempo p50 y p95, el tiempo hasta la primera acción, el tiempo
+  propio de Swoop y una barra por tarea dividida en etapas.
+- **Las trazas guardadas** vienen apagadas. Se encienden con `--trace`, con
+  `traces = true` en la configuración, con `SWOOP_TRACES=1` o con la casilla en los
+  ajustes. Se guardan en `~/.local/share/swoop/traces` (se conservan las 300 más
+  nuevas).
+- **Privacidad:** una traza tiene tiempos, tamaños, tokens y una etiqueta corta por
+  acción (`click (640, 360)`, `type 11 chars`). Nunca guarda capturas de pantalla, tu
+  instrucción ni el texto que escribió Swoop.
+- **Costo:** los precios de los modelos cambian seguido, así que Swoop no trae una
+  tabla de precios. Pon `price_input_per_mtok` y `price_output_per_mtok` (y, si
+  quieres, `price_cached_per_mtok`), en US$ por millón de tokens, en la configuración o
+  en los ajustes, y cada traza suma lo que costó la tarea.
+
 ## Plan
 
 1. **Funciona de punta a punta** (esta versión): comandos de texto, acciones en

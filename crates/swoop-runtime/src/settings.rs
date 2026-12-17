@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use swoop_core::{ConfirmMode, CoordMode};
+use swoop_core::{ConfirmMode, CoordMode, Pricing};
 use swoop_providers::ProviderSpec;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,6 +51,15 @@ pub struct Settings {
     pub hotkey: String,
     pub overlay_color: String,
     pub overlay_text_color: String,
+
+    // Measurement
+    /// Save a timing trace of every task (JSON, no screenshots, no typed text).
+    pub traces: bool,
+    /// Model prices in US$ per million tokens, to show the cost of each task.
+    /// Prices change often: copy them from your provider's pricing page.
+    pub price_input_per_mtok: Option<f64>,
+    pub price_output_per_mtok: Option<f64>,
+    pub price_cached_per_mtok: Option<f64>,
 }
 
 impl Default for Settings {
@@ -79,6 +88,10 @@ impl Default for Settings {
             hotkey: "CommandOrControl+Shift+Space".into(),
             overlay_color: "#3b82f6".into(),
             overlay_text_color: "#ffffff".into(),
+            traces: false,
+            price_input_per_mtok: None,
+            price_output_per_mtok: None,
+            price_cached_per_mtok: None,
         }
     }
 }
@@ -89,6 +102,11 @@ pub fn config_dir() -> Option<PathBuf> {
 
 pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("config.toml"))
+}
+
+/// Where task traces are saved (e.g. `~/.local/share/swoop/traces` on Linux).
+pub fn traces_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("dev", "swoop", "Swoop").map(|d| d.data_dir().join("traces"))
 }
 
 impl Settings {
@@ -146,6 +164,26 @@ impl Settings {
         if let Some(v) = get("SWOOP_MOUSE_SPEED").and_then(|v| v.parse().ok()) {
             self.mouse_speed = v;
         }
+        if let Some(v) = get("SWOOP_TRACES") {
+            self.traces = matches!(v.trim(), "1" | "true" | "yes" | "on");
+        }
+    }
+
+    /// Where to save traces, when they are on.
+    pub fn trace_dir(&self) -> Option<PathBuf> {
+        self.traces.then(traces_dir).flatten()
+    }
+
+    /// Prices for cost estimates, if the person set them.
+    pub fn pricing(&self) -> Option<Pricing> {
+        match (self.price_input_per_mtok, self.price_output_per_mtok) {
+            (Some(input), Some(output)) if input >= 0.0 && output >= 0.0 => Some(Pricing {
+                input,
+                output,
+                cache_read: self.price_cached_per_mtok.filter(|p| *p >= 0.0),
+            }),
+            _ => None,
+        }
     }
 
     pub fn provider_spec(&self) -> ProviderSpec {
@@ -197,6 +235,17 @@ mod tests {
         assert_eq!(s.provider, "gemini");
         assert_eq!(s.mouse_speed, 1200.0);
         assert_eq!(s.model, None, "blank values are ignored");
+    }
+
+    #[test]
+    fn pricing_needs_both_prices() {
+        let mut s = Settings::default();
+        assert!(s.pricing().is_none());
+        s.price_input_per_mtok = Some(1.5);
+        assert!(s.pricing().is_none());
+        s.price_output_per_mtok = Some(7.5);
+        let p = s.pricing().unwrap();
+        assert_eq!((p.input, p.output, p.cache_read), (1.5, 7.5, None));
     }
 
     #[test]

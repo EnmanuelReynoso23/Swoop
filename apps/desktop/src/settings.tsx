@@ -12,6 +12,7 @@ import {
   type Snapshot,
 } from "./api";
 import { t } from "./i18n";
+import { SpeedPanel } from "./speed";
 import { Logo } from "./logo";
 import "./styles.css";
 
@@ -254,6 +255,43 @@ function SettingsPage() {
             Swoop
           </div>
         </div>
+      </section>
+
+      <section>
+        <h2>{t.sectionSpeed}</h2>
+        <p className="help">{t.speedHelp}</p>
+        <SpeedPanel />
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={form.traces}
+            onChange={(e) => set("traces", e.target.checked)}
+          />
+          {t.saveTraces}
+        </label>
+        <Field label={t.prices} help={t.pricesHelp}>
+          <div className="row prices">
+            {(
+              [
+                ["price_input_per_mtok", t.priceInput],
+                ["price_output_per_mtok", t.priceOutput],
+                ["price_cached_per_mtok", t.priceCached],
+              ] as const
+            ).map(([k, label]) => (
+              <input
+                key={k}
+                type="number"
+                min={0}
+                step="0.01"
+                placeholder={label}
+                aria-label={label}
+                title={label}
+                value={form[k] ?? ""}
+                onChange={(e) => set(k, e.target.value === "" ? null : Math.max(0, Number(e.target.value)))}
+              />
+            ))}
+          </div>
+        </Field>
       </section>
 
       {checks && (

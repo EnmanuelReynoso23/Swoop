@@ -4,11 +4,11 @@
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
-use swoop_core::{Action, Control, Executor, MouseButton};
+use swoop_core::{Action, Control, ExecReport, Executor, MouseButton};
 use tokio::sync::oneshot;
 
 use crate::{glide_path, to_enigo_key};
@@ -36,7 +36,7 @@ impl Default for InputConfig {
 
 struct Job {
     action: Action,
-    reply: oneshot::Sender<Result<(), String>>,
+    reply: oneshot::Sender<Result<ExecReport, String>>,
 }
 
 pub struct EnigoExecutor {
@@ -55,7 +55,7 @@ impl EnigoExecutor {
                 let mut worker_cfg = cfg;
                 while let Ok(job) = rx.recv() {
                     let result = match enigo.as_mut() {
-                        Ok(e) => Worker { enigo: e, cfg: &mut worker_cfg, control: &control }.run(&job.action),
+                        Ok(e) => Worker { enigo: e, cfg: &mut worker_cfg, control: &control, pointer: Duration::ZERO }.run(&job.action),
                         Err(msg) => Err(msg.clone()),
                     };
                     let _ = job.reply.send(result);
@@ -68,7 +68,7 @@ impl EnigoExecutor {
 
 #[async_trait]
 impl Executor for EnigoExecutor {
-    async fn execute(&self, action: &Action) -> Result<(), String> {
+    async fn execute(&self, action: &Action) -> Result<ExecReport, String> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Job {
@@ -84,6 +84,8 @@ struct Worker<'a> {
     enigo: &'a mut Enigo,
     cfg: &'a mut InputConfig,
     control: &'a Control,
+    /// Time spent gliding the pointer in this action.
+    pointer: Duration,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -91,7 +93,17 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 impl Worker<'_> {
-    fn run(&mut self, action: &Action) -> Result<(), String> {
+    fn run(&mut self, action: &Action) -> Result<ExecReport, String> {
+        let started = Instant::now();
+        self.perform(action)?;
+        let total = started.elapsed();
+        Ok(ExecReport {
+            pointer: self.pointer.min(total),
+            input: total.saturating_sub(self.pointer),
+        })
+    }
+
+    fn perform(&mut self, action: &Action) -> Result<(), String> {
         // Tell the monitor this input is ours, not the person's.
         self.control
             .mark_agent_input(Duration::from_millis(300), None);
@@ -212,6 +224,13 @@ impl Worker<'_> {
 
     /// Move the pointer smoothly, stopping if the person grabs the mouse.
     fn glide(&mut self, to: (i32, i32)) -> Result<(), String> {
+        let started = Instant::now();
+        let result = self.glide_inner(to);
+        self.pointer += started.elapsed();
+        result
+    }
+
+    fn glide_inner(&mut self, to: (i32, i32)) -> Result<(), String> {
         let from = self.enigo.location().unwrap_or(to);
         let (points, dt) = glide_path(from, to, self.cfg.mouse_speed);
         let mut expected = from;

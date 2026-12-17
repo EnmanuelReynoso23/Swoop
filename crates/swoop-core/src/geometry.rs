@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,17 @@ pub struct Frame {
     pub captured_at: Instant,
     /// JPEG bytes.
     pub jpeg: Arc<Vec<u8>>,
+    /// How long producing this frame took, for traces.
+    pub timing: FrameTiming,
+}
+
+/// Time spent producing a frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameTiming {
+    /// Grabbing the raw pixels from the screen.
+    pub grab: Duration,
+    /// Downscaling and JPEG encoding.
+    pub encode: Duration,
 }
 
 impl fmt::Debug for Frame {
@@ -146,6 +157,7 @@ mod tests {
             monitor,
             captured_at: Instant::now(),
             jpeg: Arc::new(vec![]),
+            timing: FrameTiming::default(),
         }
     }
 
