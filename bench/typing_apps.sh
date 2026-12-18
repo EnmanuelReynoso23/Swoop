@@ -15,8 +15,10 @@ DISPLAY_NUM="${DISPLAY_NUM:-:96}"
 WORK="$(mktemp -d)"
 PIDS=()
 cleanup() {
-  { for p in "${PIDS[@]}"; do kill "$p" || true; done; wait; } 2>/dev/null
-  sleep 0.3
+  # Never wait on the apps: one that ignores SIGTERM would hang the script.
+  { for p in "${PIDS[@]}"; do kill "$p" || true; done; } 2>/dev/null
+  sleep 0.5
+  { for p in "${PIDS[@]}"; do kill -9 "$p" || true; done; } 2>/dev/null
   rm -rf "$WORK" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -59,12 +61,14 @@ check() {
   fi
 }
 
-# Read the focused text back through the clipboard.
+# Read the focused text back through the clipboard. xclip stays in the background
+# to own the clipboard until the app copies: keep it off our stdout, or `$(...)`
+# would wait for it forever when the app does not copy.
 copy_all() {
-  printf '' | xclip -selection clipboard
+  printf '' | xclip -selection clipboard >/dev/null 2>&1
   xdotool key --clearmodifiers ctrl+a ctrl+c
   sleep 0.5
-  xclip -selection clipboard -o 2>/dev/null || true
+  timeout 5 xclip -selection clipboard -o 2>/dev/null || true
 }
 
 # GTK 3: mousepad.
@@ -129,7 +133,8 @@ fi
 CHROME="${CHROME:-$(ls /opt/pw-browsers/chromium-*/chrome-linux*/chrome 2>/dev/null | head -1)}"
 if [ -n "$CHROME" ] && [ -x "$CHROME" ]; then
   "$CHROME" --no-sandbox --ozone-platform=x11 --user-data-dir="$WORK/chrome" \
-    --no-first-run --disable-gpu --disable-background-networking --disable-component-update \
+    --no-first-run --no-default-browser-check --password-store=basic \
+    --disable-gpu --disable-background-networking --disable-component-update \
     --app='data:text/html,<title>typing check page</title><textarea autofocus style="width:90vw;height:80vh"></textarea>' \
     >/dev/null 2>&1 &
   PIDS+=($!)
