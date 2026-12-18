@@ -48,7 +48,8 @@ focus() {
     sleep 0.1
   done
   if [ -z "$id" ]; then
-    echo "  (no window named '$1' after $((SECONDS - t0)) s)" >&2
+    echo "  (no window named '$1' after $((SECONDS - t0)) s; windows:" \
+      "$(for w in $(xdotool search --onlyvisible --name . 2>/dev/null); do printf '[%s] ' "$(xdotool getwindowname "$w")"; done))" >&2
     return
   fi
   xdotool windowactivate --sync "$id" 2>/dev/null || true
@@ -90,7 +91,13 @@ mousepad_case() {
   local file="$WORK/$1" pid
   for attempt in 1 2; do
     rm -f "$file"
-    mousepad --disable-server "$file" >/dev/null 2>&1 &
+    # A fresh profile each time, settings in memory: a mousepad that was killed
+    # with unsaved text would otherwise offer to restore it on the next start.
+    local home="$WORK/profile-$1-$attempt"
+    mkdir -p "$home"
+    XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" \
+      XDG_STATE_HOME="$home/state" GSETTINGS_BACKEND=memory \
+      mousepad --disable-server "$file" >/dev/null 2>&1 &
     pid=$!
     PIDS+=($pid)
     focus "$1"
