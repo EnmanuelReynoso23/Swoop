@@ -164,6 +164,12 @@ Saving settings restarts the runtime with the new values.
   delays and errors), a fake screen, and recording executor and UI. They cover
   streaming execution, stop latency, takeover, confirmations, interruptions, history
   trimming, stream parsing for both formats, coordinate mapping and the safety rules.
+- `apps/bench` (`swoop-bench`) is the benchmark tool: micro timings of each stage,
+  see → click against `bench/apps/see_click.py`, the naive harness
+  (`Harness::Naive` in the agent, PNG frames in capture) for an honest "N× faster",
+  and the SwoopBench-Linux tasks in `bench/tasks/`, each with a set-up, a checker and
+  a scripted solution for `--self-test`. CI runs it with the simulated model and
+  fails if Swoop's own time grows past `bench/baseline.json`.
 - `tests/e2e/run.sh` and `tests/e2e/desktop.sh` run the real binaries on Xvfb against
   `mock_model.py`, an OpenAI-compatible server that finds targets in Swoop's actual
   screenshots by color and streams tool calls back in small chunks.

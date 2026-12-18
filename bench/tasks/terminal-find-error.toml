@@ -1,0 +1,26 @@
+id = "terminal-find-error"
+title = "Find the error line in a log"
+app = "xterm"
+tags = ["terminal"]
+instruction = "Using the open terminal, find the line in server.log that contains ERROR and save exactly that line into a file named error.txt."
+window = "Swoop terminal"
+timeout_s = 120
+setup = '''
+python3 - <<'PY'
+import random
+rng = random.Random(4)
+with open("server.log", "w") as f:
+    for i in range(240):
+        if i == 173:
+            f.write("2026-12-17 10:42:07 ERROR payment service timed out after 30s (order 8841)\n")
+        else:
+            f.write(f"2026-12-17 10:{i // 60 + 30:02d}:{i % 60:02d} INFO request {rng.randint(1000, 9999)} served in {rng.randint(3, 90)} ms\n")
+PY
+xterm -T 'Swoop terminal' -xrm 'XTerm*allowTitleOps: false' -fa Monospace -fs 13 -geometry 100x30 &
+'''
+check = '''
+[ "$(sed '/^[[:space:]]*$/d' error.txt)" = "$(grep ERROR server.log)" ]
+'''
+oracle = '''
+grep ERROR server.log > error.txt
+'''

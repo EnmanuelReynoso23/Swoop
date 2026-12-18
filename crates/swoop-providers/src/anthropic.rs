@@ -285,7 +285,7 @@ mod tests {
                 height: 10,
             },
             captured_at: Instant::now(),
-            jpeg: Arc::new(vec![1, 2, 3]),
+            image: Arc::new(vec![1, 2, 3]),
             timing: Default::default(),
         }
     }

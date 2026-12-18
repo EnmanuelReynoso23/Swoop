@@ -1,0 +1,144 @@
+{
+  "kind": "micro",
+  "version": 1,
+  "unix_time": 1797522583.8775733,
+  "host": {
+    "os": "linux",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cores": 4,
+    "session": "x11",
+    "screen": "1920x1080",
+    "swoop": "0.1.0"
+  },
+  "benches": [
+    {
+      "name": "capture.grab",
+      "what": "grab one full frame of the screen (xcap)",
+      "unit": "ms",
+      "stats": {
+        "n": 30,
+        "p50": 9.544934999999999,
+        "p95": 12.798871,
+        "mean": 10.0622758,
+        "min": 8.590834000000001,
+        "max": 16.146641
+      },
+      "extra": {
+        "height": 1080,
+        "width": 1920
+      }
+    },
+    {
+      "name": "settle.thumbnail",
+      "what": "grayscale thumbnail used to detect changes",
+      "unit": "ms",
+      "stats": {
+        "n": 30,
+        "p50": 0.034155,
+        "p95": 0.036737,
+        "mean": 0.03491383333333333,
+        "min": 0.034053,
+        "max": 0.053824
+      }
+    },
+    {
+      "name": "settle.diff",
+      "what": "compare two thumbnails",
+      "unit": "ms",
+      "stats": {
+        "n": 30,
+        "p50": 0.002249,
+        "p95": 0.002256,
+        "mean": 0.002253633333333333,
+        "min": 0.0022429999999999998,
+        "max": 0.002369
+      }
+    },
+    {
+      "name": "encode.jpeg_1280",
+      "what": "downscale to 1280 px and encode JPEG q70 (Swoop)",
+      "unit": "ms",
+      "stats": {
+        "n": 30,
+        "p50": 27.241649,
+        "p95": 27.996207,
+        "mean": 27.319219466666667,
+        "min": 26.856893,
+        "max": 28.189004999999998
+      },
+      "extra": {
+        "bytes": 32002
+      }
+    },
+    {
+      "name": "encode.png_full",
+      "what": "encode the full frame as PNG (naive harness)",
+      "unit": "ms",
+      "stats": {
+        "n": 10,
+        "p50": 1.9187939999999999,
+        "p95": 2.0953489999999997,
+        "mean": 1.9264865999999998,
+        "min": 1.827374,
+        "max": 2.0953489999999997
+      },
+      "extra": {
+        "bytes": 37939
+      }
+    },
+    {
+      "name": "input.click",
+      "what": "click: from Swoop's executor to the app receiving the press",
+      "unit": "ms",
+      "stats": {
+        "n": 20,
+        "p50": 13.37432861328125,
+        "p95": 13.67950439453125,
+        "mean": 13.197314739227295,
+        "min": 12.038469314575195,
+        "max": 13.682365417480469
+      },
+      "extra": {
+        "missed": 0
+      }
+    },
+    {
+      "name": "input.type_ascii",
+      "what": "type 200 ASCII characters",
+      "unit": "chars/s",
+      "stats": {
+        "n": 1,
+        "p50": 54.37009470372031,
+        "p95": 54.37009470372031,
+        "mean": 54.37009470372031,
+        "min": 54.37009470372031,
+        "max": 54.37009470372031
+      },
+      "extra": {
+        "chars": 200,
+        "exact": true,
+        "executor_ms": 3675.0,
+        "ms": 3678.0
+      }
+    },
+    {
+      "name": "input.type_spanish",
+      "what": "type 60 characters of Spanish with accents",
+      "unit": "chars/s",
+      "stats": {
+        "n": 1,
+        "p50": 193.79850499431723,
+        "p95": 193.79850499431723,
+        "mean": 193.79850499431723,
+        "min": 193.79850499431723,
+        "max": 193.79850499431723
+      },
+      "extra": {
+        "chars": 59,
+        "exact": true,
+        "executor_ms": 303.0,
+        "ms": 304.0
+      }
+    }
+  ]
+}

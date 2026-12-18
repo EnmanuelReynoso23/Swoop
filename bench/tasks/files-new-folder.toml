@@ -1,0 +1,18 @@
+id = "files-new-folder"
+title = "Create a folder"
+app = "pcmanfm"
+tags = ["files"]
+instruction = "In the open file manager, create a new folder named 2026 in this folder."
+window = "Projects"
+timeout_s = 120
+setup = '''
+mkdir Projects
+echo plan > Projects/plan.md
+pcmanfm "$TASK_DIR/Projects" &
+'''
+check = '''
+test -d Projects/2026 && test -f Projects/plan.md
+'''
+oracle = '''
+mkdir Projects/2026
+'''

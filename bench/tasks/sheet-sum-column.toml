@@ -1,0 +1,35 @@
+id = "sheet-sum-column"
+title = "Total a column in a spreadsheet"
+app = "gnumeric"
+tags = ["spreadsheet"]
+instruction = "In the open spreadsheet, put the total of the amount column in cell B12, then save the file, keeping it as CSV."
+window = "sales.csv - Gnumeric"
+timeout_s = 180
+setup = '''
+cat > sales.csv <<'CSV'
+item,amount
+notebooks,120
+pens,75
+desks,310
+lamps,45
+chairs,99
+monitors,250
+cables,18
+mice,64
+keyboards,133
+headsets,86
+CSV
+gnumeric sales.csv &
+'''
+check = '''
+python3 - <<'PY'
+import csv, sys
+rows = list(csv.reader(open("sales.csv")))
+assert rows[0][:2] == ["item", "amount"] and rows[1][:2] == ["notebooks", "120"], rows[:2]
+assert len(rows) >= 12, rows
+assert abs(float(rows[11][1]) - 1200) < 1e-6, rows[11]
+PY
+'''
+oracle = '''
+echo ',1200' >> sales.csv
+'''

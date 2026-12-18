@@ -1,0 +1,28 @@
+id = "sheet-find-max"
+title = "Find the best seller"
+app = "gnumeric"
+tags = ["spreadsheet", "reasoning"]
+instruction = "Which product sold the most units? Type its name into cell D1 of the open spreadsheet, then save the file, keeping it as CSV."
+window = "products.csv - Gnumeric"
+timeout_s = 180
+setup = '''
+printf 'product,units_sold\nChairs,412\nTables,198\nLamps,655\nShelves,377\nRugs,529\n' > products.csv
+gnumeric products.csv &
+'''
+check = '''
+python3 - <<'PY'
+import csv
+rows = list(csv.reader(open("products.csv")))
+assert rows[0][:2] == ["product", "units_sold"], rows[0]
+assert len(rows[0]) >= 4 and rows[0][3].strip().lower() == "lamps", rows[0]
+assert rows[3][:2] == ["Lamps", "655"], rows[3]
+PY
+'''
+oracle = '''
+python3 - <<'PY'
+import csv
+rows = list(csv.reader(open("products.csv")))
+rows[0] += ["", "Lamps"]
+csv.writer(open("products.csv", "w", newline="")).writerows(rows)
+PY
+'''

@@ -1,0 +1,16 @@
+id = "terminal-make-folder"
+title = "Make a folder and a file in a terminal"
+app = "xterm"
+tags = ["terminal"]
+instruction = "In the open terminal, create a folder named reports in the current folder, with an empty file named summary.txt inside it."
+window = "Swoop terminal"
+timeout_s = 120
+setup = '''
+xterm -T 'Swoop terminal' -xrm 'XTerm*allowTitleOps: false' -fa Monospace -fs 13 -geometry 100x30 &
+'''
+check = '''
+test -d reports && test -f reports/summary.txt && [ ! -s reports/summary.txt ]
+'''
+oracle = '''
+mkdir reports && : > reports/summary.txt
+'''

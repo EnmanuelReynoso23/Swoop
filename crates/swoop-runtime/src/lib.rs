@@ -103,6 +103,7 @@ fn agent_config(s: &Settings, coord_mode: swoop_core::CoordMode) -> AgentConfig 
         platform: Platform::current(),
         max_history: 60,
         pricing: s.pricing(),
+        harness: s.harness(),
     }
 }
 
@@ -144,6 +145,7 @@ fn capture_config(s: &Settings) -> CaptureConfig {
         max_width: s.max_image_width,
         jpeg_quality: s.jpeg_quality,
         settle_threshold: s.settle_threshold,
+        png: matches!(s.harness(), swoop_core::Harness::Naive { .. }),
     }
 }
 

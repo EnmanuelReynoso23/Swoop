@@ -100,3 +100,49 @@ jobs:
         env:
           PYTHON: /usr/bin/python3
           OVERLAY: full
+
+  bench:
+    name: Benchmarks (simulated model, virtual display)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries, test tools and the apps the tasks use
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev libssl-dev libdbus-1-dev \
+            libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
+            libpipewire-0.3-dev libgbm-dev libegl-dev \
+            xvfb x11-utils xdotool wmctrl xclip openbox python3-tk python3-pil \
+            mousepad galculator pcmanfm gnumeric xterm
+      - name: Pipeline stages
+        run: bench/run.sh micro -o bench-results/micro.json
+        env:
+          PYTHON: /usr/bin/python3
+      - name: See → click, Swoop's loop
+        run: bench/run.sh see-click --mock --trials 20 -o bench-results/see-click-swoop-cold.json
+        env:
+          PYTHON: /usr/bin/python3
+      - name: See → click, naive loop (same model)
+        run: bench/run.sh see-click --mock --trials 10 --harness naive -o bench-results/see-click-naive-cold.json
+        env:
+          PYTHON: /usr/bin/python3
+      - name: Reaction (new thing on screen → click)
+        run: bench/run.sh see-click --mock --trials 10 --mode reaction -o bench-results/see-click-swoop-reaction.json
+        env:
+          PYTHON: /usr/bin/python3
+      - name: Task checkers (self-test)
+        run: bench/run.sh tasks --self-test -o bench-results/tasks-self-test.json
+        env:
+          PYTHON: /usr/bin/python3
+      - name: Report
+        if: always()
+        run: target/release/swoop-bench report bench-results/*.json >> "$GITHUB_STEP_SUMMARY"
+      - name: No slower than the baseline
+        run: target/release/swoop-bench compare bench/baseline.json bench-results/see-click-swoop-cold.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-results
+          path: bench-results/

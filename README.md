@@ -176,6 +176,22 @@ pointer glide, the settle wait and your confirmations are counted separately.
   `price_cached_per_mtok`), in US$ per million tokens, in the config or in Settings,
   and each trace adds what the task cost.
 
+## Benchmarks
+
+`swoop-bench` measures Swoop on a real X11 screen, from outside: a target app records
+when a button appeared and when it was pressed.
+
+```bash
+bench/run.sh micro                              # capture, encoding, click, typing
+bench/run.sh see-click --mock                   # see → click with a simulated model
+bench/run.sh see-click --mock --harness naive   # the same model in a classic loop
+bench/run.sh see-click --mode reaction          # new thing on screen → click, your model
+bench/run.sh tasks                              # SwoopBench-Linux: 20 tasks in real apps
+```
+
+`bench/run.sh` starts a virtual display, so the benchmarks never touch your own
+session. Results, method and caveats are in [docs/benchmarks.md](docs/benchmarks.md).
+
 ## Roadmap
 
 1. **Works end to end** (this release): text commands, streaming actions, overlay,

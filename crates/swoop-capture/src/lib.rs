@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use image::codecs::jpeg::JpegEncoder;
-use image::{ExtendedColorType, RgbaImage};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 use swoop_core::{Frame, FrameTiming, Rect, Screen};
 
 pub const THUMB_W: u32 = 96;
@@ -135,8 +136,11 @@ pub fn diff(a: &[u8], b: &[u8]) -> f64 {
 #[derive(Debug, Clone)]
 pub struct CaptureConfig {
     pub fps: f64,
+    /// Downscale wider frames to this width. 0 = send the full resolution.
     pub max_width: u32,
     pub jpeg_quality: u8,
+    /// Send lossless PNG instead of JPEG (only the naive benchmark harness does).
+    pub png: bool,
     /// Mean thumbnail difference below which two frames count as "the same".
     pub settle_threshold: f64,
 }
@@ -147,6 +151,7 @@ impl Default for CaptureConfig {
             fps: 12.0,
             max_width: 1280,
             jpeg_quality: 70,
+            png: false,
             settle_threshold: 0.8,
         }
     }
@@ -321,7 +326,11 @@ impl CaptureScreen {
             &raw.image,
             raw.monitor,
             self.cfg.max_width,
-            self.cfg.jpeg_quality,
+            if self.cfg.png {
+                Encoding::Png
+            } else {
+                Encoding::Jpeg(self.cfg.jpeg_quality)
+            },
         )?;
         frame.timing.grab = raw.grab;
         Ok(frame)
@@ -364,19 +373,28 @@ impl CaptureScreen {
     }
 }
 
-/// Downscale to `max_width` and encode as JPEG.
+/// How a frame is encoded for the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    /// JPEG at this quality (10–100).
+    Jpeg(u8),
+    /// Lossless PNG: large and slow, used only to benchmark a naive harness.
+    Png,
+}
+
+/// Downscale to `max_width` (0 = keep the full size) and encode.
 pub fn encode_frame(
     seq: u64,
     at: Instant,
     img: &RgbaImage,
     monitor: Rect,
     max_width: u32,
-    quality: u8,
+    encoding: Encoding,
 ) -> Result<Frame, String> {
     let started = Instant::now();
     let (w, h) = img.dimensions();
     let scaled;
-    let src = if w > max_width {
+    let src = if max_width > 0 && w > max_width {
         let nh = ((h as u64 * max_width as u64) / w as u64).max(1) as u32;
         scaled = image::imageops::thumbnail(img, max_width, nh);
         &scaled
@@ -390,16 +408,21 @@ pub fn encode_frame(
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let mut buf = Cursor::new(Vec::with_capacity((sw * sh / 4) as usize));
-    JpegEncoder::new_with_quality(&mut buf, quality.clamp(10, 100))
-        .encode(&rgb, sw, sh, ExtendedColorType::Rgb8)
-        .map_err(|e| format!("JPEG encoding failed: {e}"))?;
+    match encoding {
+        Encoding::Jpeg(quality) => JpegEncoder::new_with_quality(&mut buf, quality.clamp(10, 100))
+            .encode(&rgb, sw, sh, ExtendedColorType::Rgb8)
+            .map_err(|e| format!("JPEG encoding failed: {e}"))?,
+        Encoding::Png => PngEncoder::new(&mut buf)
+            .write_image(&rgb, sw, sh, ExtendedColorType::Rgb8)
+            .map_err(|e| format!("PNG encoding failed: {e}"))?,
+    }
     Ok(Frame {
         seq,
         width: sw,
         height: sh,
         monitor,
         captured_at: at,
-        jpeg: Arc::new(buf.into_inner()),
+        image: Arc::new(buf.into_inner()),
         timing: FrameTiming {
             grab: Duration::ZERO,
             encode: started.elapsed(),
@@ -511,13 +534,30 @@ mod tests {
                 height: 2160,
             },
             1280,
-            70,
+            Encoding::Jpeg(70),
         )
         .unwrap();
         assert_eq!((f.width, f.height), (1280, 720));
-        assert_eq!(&f.jpeg[..2], &[0xFF, 0xD8], "JPEG magic");
-        let decoded = image::load_from_memory(&f.jpeg).unwrap();
+        assert_eq!(&f.image[..2], &[0xFF, 0xD8], "JPEG magic");
+        assert_eq!(f.media_type(), "image/jpeg");
+        let decoded = image::load_from_memory(&f.image).unwrap();
         assert_eq!(decoded.width(), 1280);
+    }
+
+    #[test]
+    fn encodes_full_size_png() {
+        let img = RgbaImage::from_pixel(640, 360, Rgba([10, 20, 30, 255]));
+        let monitor = Rect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 360,
+        };
+        let f = encode_frame(1, Instant::now(), &img, monitor, 0, Encoding::Png).unwrap();
+        assert_eq!((f.width, f.height), (640, 360), "0 keeps the full size");
+        assert_eq!(f.media_type(), "image/png");
+        let decoded = image::load_from_memory(&f.image).unwrap().to_rgb8();
+        assert_eq!(decoded.get_pixel(5, 5).0, [10, 20, 30], "lossless");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -549,7 +589,7 @@ mod tests {
             "returned as soon as stable, took {:?}",
             started.elapsed()
         );
-        let img = image::load_from_memory(&f.jpeg).unwrap().to_rgb8();
+        let img = image::load_from_memory(&f.image).unwrap().to_rgb8();
         assert!(
             img.get_pixel(10, 10).0[0] > 190,
             "the settled frame is the stable one"

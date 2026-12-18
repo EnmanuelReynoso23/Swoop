@@ -1,0 +1,18 @@
+id = "editor-fix-typo-es"
+title = "Corregir una palabra (en español)"
+app = "mousepad"
+tags = ["editor", "spanish"]
+instruction = "En el documento abierto, corrige la palabra «manzaba» (debe decir «manzana») y guarda el archivo."
+window = "compra.txt - Mousepad"
+timeout_s = 120
+setup = '''
+printf 'Lista de la compra:\n- manzaba\n- pan\n- leche\n' > compra.txt
+mousepad compra.txt &
+'''
+check = '''
+grep -qx -- '- manzana' compra.txt && ! grep -q manzaba compra.txt &&
+grep -qx -- '- pan' compra.txt && grep -qx -- '- leche' compra.txt
+'''
+oracle = '''
+sed -i 's/manzaba/manzana/' compra.txt
+'''

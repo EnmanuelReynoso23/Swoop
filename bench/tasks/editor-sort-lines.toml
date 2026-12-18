@@ -1,0 +1,17 @@
+id = "editor-sort-lines"
+title = "Sort lines alphabetically"
+app = "mousepad"
+tags = ["editor"]
+instruction = "Sort the lines of the open document alphabetically and save it."
+window = "fruits.txt - Mousepad"
+timeout_s = 150
+setup = '''
+printf 'pear\napple\nmango\nbanana\ncherry\n' > fruits.txt
+mousepad fruits.txt &
+'''
+check = '''
+[ "$(sed '/^[[:space:]]*$/d' fruits.txt)" = "$(printf 'apple\nbanana\ncherry\nmango\npear')" ]
+'''
+oracle = '''
+sort -o fruits.txt fruits.txt
+'''

@@ -1,0 +1,25 @@
+id = "sheet-sort-desc"
+title = "Sort rows by a column, highest first"
+app = "gnumeric"
+tags = ["spreadsheet"]
+instruction = "Sort the rows of the open spreadsheet by score, from highest to lowest, keeping the header in the first row. Then save the file, keeping it as CSV."
+window = "scores.csv - Gnumeric"
+timeout_s = 180
+setup = '''
+printf 'name,score\nAna,71\nLuis,93\nMarta,58\nJon,88\nSofia,97\nPablo,64\n' > scores.csv
+gnumeric scores.csv &
+'''
+check = '''
+python3 - <<'PY'
+import csv
+rows = [r for r in csv.reader(open("scores.csv")) if any(c.strip() for c in r)]
+assert rows[0][:2] == ["name", "score"], rows[0]
+body = [(r[0], float(r[1])) for r in rows[1:]]
+assert sorted(n for n, _ in body) == sorted(["Ana", "Luis", "Marta", "Jon", "Sofia", "Pablo"]), body
+assert [s for _, s in body] == sorted((s for _, s in body), reverse=True), body
+assert dict(body)["Sofia"] == 97 and dict(body)["Marta"] == 58, body
+PY
+'''
+oracle = '''
+printf 'name,score\nSofia,97\nLuis,93\nJon,88\nAna,71\nPablo,64\nMarta,58\n' > scores.csv
+'''

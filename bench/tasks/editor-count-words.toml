@@ -1,0 +1,18 @@
+id = "editor-count-words"
+title = "Count words and write the answer"
+app = "mousepad"
+tags = ["editor", "reasoning"]
+instruction = "How many words are in the first line of the open document? Write just that number on a new last line and save the file."
+window = "count.txt - Mousepad"
+timeout_s = 120
+setup = '''
+printf 'Swoop sees the screen and acts on it in real time\n' > count.txt
+mousepad count.txt &
+'''
+check = '''
+[ "$(sed '/^[[:space:]]*$/d' count.txt | tail -1 | tr -d '[:space:]')" = 11 ] &&
+grep -qx 'Swoop sees the screen and acts on it in real time' count.txt
+'''
+oracle = '''
+echo 11 >> count.txt
+'''

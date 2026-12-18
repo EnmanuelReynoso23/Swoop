@@ -71,8 +71,8 @@ pub struct Frame {
     /// The captured monitor in OS input coordinates.
     pub monitor: Rect,
     pub captured_at: Instant,
-    /// JPEG bytes.
-    pub jpeg: Arc<Vec<u8>>,
+    /// Encoded image bytes: JPEG normally, PNG for the naive benchmark harness.
+    pub image: Arc<Vec<u8>>,
     /// How long producing this frame took, for traces.
     pub timing: FrameTiming,
 }
@@ -82,7 +82,7 @@ pub struct Frame {
 pub struct FrameTiming {
     /// Grabbing the raw pixels from the screen.
     pub grab: Duration,
-    /// Downscaling and JPEG encoding.
+    /// Downscaling and encoding.
     pub encode: Duration,
 }
 
@@ -92,18 +92,23 @@ impl fmt::Debug for Frame {
             .field("seq", &self.seq)
             .field("size", &(self.width, self.height))
             .field("monitor", &self.monitor)
-            .field("jpeg_bytes", &self.jpeg.len())
+            .field("image_bytes", &self.image.len())
             .finish()
     }
 }
 
 impl Frame {
     pub fn base64(&self) -> String {
-        base64::engine::general_purpose::STANDARD.encode(self.jpeg.as_slice())
+        base64::engine::general_purpose::STANDARD.encode(self.image.as_slice())
     }
 
+    /// The MIME type of [`Frame::image`], from its first bytes.
     pub fn media_type(&self) -> &'static str {
-        "image/jpeg"
+        if self.image.starts_with(b"\x89PNG") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        }
     }
 
     /// The coordinate range the model should use, for the system prompt.
@@ -156,7 +161,7 @@ mod tests {
             height: h,
             monitor,
             captured_at: Instant::now(),
-            jpeg: Arc::new(vec![]),
+            image: Arc::new(vec![]),
             timing: FrameTiming::default(),
         }
     }

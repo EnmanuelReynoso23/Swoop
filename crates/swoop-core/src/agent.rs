@@ -43,6 +43,30 @@ pub struct AgentConfig {
     pub max_history: usize,
     /// Model prices, to estimate the cost of each task in its trace.
     pub pricing: Option<Pricing>,
+    /// How actions and observations are scheduled.
+    pub harness: Harness,
+}
+
+/// How the agent schedules actions and observations.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Harness {
+    /// Run each action the moment it streams in, allow several per turn, and wait
+    /// for the screen to settle before the next screenshot.
+    #[default]
+    Swoop,
+    /// A classic computer-use loop, kept only to benchmark against: wait for the
+    /// whole reply, run only its first action, then sleep `delay` before the next
+    /// screenshot.
+    Naive { delay: Duration },
+}
+
+impl Harness {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Harness::Swoop => "swoop",
+            Harness::Naive { .. } => "naive",
+        }
+    }
 }
 
 impl Default for AgentConfig {
@@ -58,6 +82,7 @@ impl Default for AgentConfig {
             platform: Platform::current(),
             max_history: 60,
             pricing: None,
+            harness: Harness::Swoop,
         }
     }
 }
@@ -91,6 +116,28 @@ enum CallOutcome {
     Continue(ToolResult),
     Done(String, ToolResult),
     Cancelled(ToolResult),
+}
+
+/// Record a call's result. Returns true when the task must stop now.
+fn apply(
+    outcome: CallOutcome,
+    results: &mut Vec<ToolResult>,
+    done: &mut Option<String>,
+    cancelled: &mut bool,
+) -> bool {
+    let (result, stop) = match outcome {
+        CallOutcome::Continue(r) => (r, false),
+        CallOutcome::Done(summary, r) => {
+            *done = Some(summary);
+            (r, false)
+        }
+        CallOutcome::Cancelled(r) => {
+            *cancelled = true;
+            (r, true)
+        }
+    };
+    results.push(result);
+    stop
 }
 
 pub struct Agent {
@@ -243,6 +290,9 @@ impl Agent {
             let mut notes: Vec<String> = Vec::new();
             let mut done: Option<String> = None;
             let mut cancelled = false;
+            let naive = matches!(self.cfg.harness, Harness::Naive { .. });
+            // Naive harness: calls wait here until the reply is complete.
+            let mut deferred: Vec<(ToolCall, f64)> = Vec::new();
 
             loop {
                 let event = tokio::select! {
@@ -299,6 +349,11 @@ impl Agent {
                             turn.first_call_ms.get_or_insert(since_request(got));
                         }
                         calls.push(call.clone());
+                        if naive {
+                            deferred.push((call, since_request(got)));
+                            model_wait = got;
+                            continue;
+                        }
                         if done.is_some() {
                             results.push(ToolResult::error(
                                 &call.id,
@@ -307,29 +362,9 @@ impl Agent {
                             model_wait = Instant::now();
                             continue;
                         }
-                        let outcome = self.handle_call(&call, &frame, rec).await;
-                        let handled = Instant::now();
-                        let (result, stop) = match outcome {
-                            CallOutcome::Continue(r) => (r, false),
-                            CallOutcome::Done(summary, r) => {
-                                done = Some(summary);
-                                (r, false)
-                            }
-                            CallOutcome::Cancelled(r) => {
-                                cancelled = true;
-                                (r, true)
-                            }
-                        };
-                        if let Some(turn) = rec.turn_mut() {
-                            turn.calls.push(CallTrace {
-                                name: call.name.clone(),
-                                ready_ms: since_request(got),
-                                handle_ms: (handled - got).as_secs_f64() * 1000.0,
-                                ok: !result.is_error,
-                            });
-                        }
-                        results.push(result);
-                        model_wait = handled;
+                        let outcome = self.run_call(&call, &frame, rec, since_request(got)).await;
+                        let stop = apply(outcome, &mut results, &mut done, &mut cancelled);
+                        model_wait = Instant::now();
                         if stop {
                             break;
                         }
@@ -355,6 +390,19 @@ impl Agent {
                 t.stream_ms = since_request(stream_end);
             }
             drop(stream);
+
+            // Naive harness: only now run the first call; the rest are skipped.
+            for (i, (call, ready_ms)) in deferred.into_iter().enumerate() {
+                if i > 0 || cancelled || done.is_some() || self.control.is_cancelled() {
+                    results.push(ToolResult::error(
+                        &call.id,
+                        "skipped: this harness runs one action per turn",
+                    ));
+                    continue;
+                }
+                let outcome = self.run_call(&call, &frame, rec, ready_ms).await;
+                apply(outcome, &mut results, &mut done, &mut cancelled);
+            }
 
             // Every call needs a result, or the next request is invalid.
             for c in &calls {
@@ -407,7 +455,19 @@ impl Agent {
             }
 
             self.ui.status(AgentStatus::Observing, "");
-            (frame, observed) = match self.observe(rec, true).await {
+            let settle = match self.cfg.harness {
+                Harness::Swoop => true,
+                Harness::Naive { delay } => {
+                    let start = Instant::now();
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = self.control.cancelled() => return TaskOutcome::Cancelled,
+                    }
+                    rec.span(Stage::Settle, start, Instant::now(), "fixed delay");
+                    false
+                }
+            };
+            (frame, observed) = match self.observe(rec, settle).await {
                 Ok(f) => f,
                 Err(e) => return TaskOutcome::Failed(e),
             };
@@ -445,6 +505,32 @@ impl Agent {
         rec.span(stage, start, end, "");
         let info = frame_info(&frame, end - start, kind);
         Ok((frame, (start, info)))
+    }
+
+    /// Run one tool call and add it to the turn's trace.
+    async fn run_call(
+        &self,
+        call: &ToolCall,
+        frame: &Frame,
+        rec: &mut Recorder,
+        ready_ms: f64,
+    ) -> CallOutcome {
+        let start = Instant::now();
+        let outcome = self.handle_call(call, frame, rec).await;
+        let ok = match &outcome {
+            CallOutcome::Continue(r) | CallOutcome::Done(_, r) | CallOutcome::Cancelled(r) => {
+                !r.is_error
+            }
+        };
+        if let Some(turn) = rec.turn_mut() {
+            turn.calls.push(CallTrace {
+                name: call.name.clone(),
+                ready_ms,
+                handle_ms: start.elapsed().as_secs_f64() * 1000.0,
+                ok,
+            });
+        }
+        outcome
     }
 
     async fn handle_call(&self, call: &ToolCall, frame: &Frame, rec: &mut Recorder) -> CallOutcome {
@@ -747,6 +833,48 @@ mod tests {
         assert_eq!(times.len(), 2);
         // First action ran before the second tool call was even generated.
         assert!(times[0] < emitted[1], "{times:?} vs {emitted:?}");
+    }
+
+    #[tokio::test]
+    async fn naive_harness_waits_for_the_reply_and_runs_one_action_per_turn() {
+        let mut c = cfg();
+        c.harness = Harness::Naive {
+            delay: Duration::from_millis(120),
+        };
+        let mut r = rig(
+            vec![
+                vec![
+                    call("1", "click", json!({"x": 1, "y": 1})),
+                    ScriptStep::Delay(Duration::from_millis(100)),
+                    call("2", "click", json!({"x": 2, "y": 2})),
+                ],
+                vec![call("3", "done", json!({"summary": "ok"}))],
+            ],
+            Arc::new(AllowAll),
+            c,
+        );
+        let (_tx, mut rx) = unbounded_channel();
+        let started = Instant::now();
+        let out = r.agent.run_task("go".into(), &mut rx).await;
+        assert_eq!(out, TaskOutcome::Completed("ok".into()));
+        let times = r.executor.times();
+        let emitted = r.provider.emit_times();
+        assert_eq!(times.len(), 1, "only the first action runs");
+        assert!(times[0] >= emitted[1], "ran only after the whole reply");
+        assert!(started.elapsed() >= Duration::from_millis(220));
+        match &r.agent.history()[2] {
+            Message::ToolResults { results, .. } => {
+                assert!(!results[0].is_error);
+                assert!(results[1].is_error, "second call skipped");
+            }
+            other => panic!("{other:?}"),
+        }
+        let t = r.agent.last_trace().unwrap();
+        assert_eq!(t.turns[1].frame.kind, "fresh", "no settle detection");
+        assert!(t
+            .spans
+            .iter()
+            .any(|s| s.label == "fixed delay" && s.dur_ms >= 119.0));
     }
 
     #[tokio::test]

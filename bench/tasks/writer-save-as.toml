@@ -1,0 +1,36 @@
+id = "writer-save-as"
+title = "Write a title and save as a new document"
+app = "soffice"
+tags = ["office", "long"]
+instruction = "In the open word processor, write the title \"Informe trimestral\" on the first line. Then save the document in OpenDocument format (.odt) as informe.odt in the folder $TASK_DIR."
+window = "LibreOffice Writer"
+timeout_s = 300
+setup = '''
+mkdir -p lo/user
+cat > lo/user/registrymodifications.xcu <<'XCU'
+<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="FirstRun" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
+</oor:items>
+XCU
+soffice "-env:UserInstallation=file://$TASK_DIR/lo" --writer --norestore --nologo &
+'''
+check = '''
+python3 - <<'PY'
+import os, zipfile
+path = os.path.join(os.environ["TASK_DIR"], "informe.odt")
+content = zipfile.ZipFile(path).read("content.xml").decode()
+assert "Informe trimestral" in content, "title missing"
+PY
+'''
+oracle = '''
+python3 - <<'PY'
+import os, zipfile
+path = os.path.join(os.environ["TASK_DIR"], "informe.odt")
+with zipfile.ZipFile(path, "w") as z:
+    z.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+    z.writestr("content.xml", '<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>Informe trimestral</text:p></office:text></office:body></office:document-content>')
+PY
+'''

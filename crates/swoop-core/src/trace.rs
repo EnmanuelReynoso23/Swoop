@@ -158,7 +158,7 @@ pub struct FrameInfo {
     pub encode_ms: f64,
     pub width: u32,
     pub height: u32,
-    pub jpeg_bytes: u64,
+    pub image_bytes: u64,
     /// `fresh` or `settle`.
     pub kind: String,
 }
@@ -494,7 +494,7 @@ pub fn frame_info(frame: &crate::geometry::Frame, waited: Duration, kind: &str) 
         encode_ms: ms(frame.timing.encode),
         width: frame.width,
         height: frame.height,
-        jpeg_bytes: frame.jpeg.len() as u64,
+        image_bytes: frame.image.len() as u64,
         kind: kind.to_string(),
     }
 }

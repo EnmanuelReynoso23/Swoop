@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use swoop_core::{ConfirmMode, CoordMode, Pricing};
+use swoop_core::{ConfirmMode, CoordMode, Harness, Pricing};
 use swoop_providers::ProviderSpec;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -60,6 +60,9 @@ pub struct Settings {
     pub price_input_per_mtok: Option<f64>,
     pub price_output_per_mtok: Option<f64>,
     pub price_cached_per_mtok: Option<f64>,
+    /// "swoop" (default), or "naive": a classic loop kept only for benchmarks
+    /// (whole reply first, one action per turn, a fixed 1 s sleep, PNG frames).
+    pub harness: String,
 }
 
 impl Default for Settings {
@@ -92,6 +95,7 @@ impl Default for Settings {
             price_input_per_mtok: None,
             price_output_per_mtok: None,
             price_cached_per_mtok: None,
+            harness: "swoop".into(),
         }
     }
 }
@@ -164,8 +168,22 @@ impl Settings {
         if let Some(v) = get("SWOOP_MOUSE_SPEED").and_then(|v| v.parse().ok()) {
             self.mouse_speed = v;
         }
+        if let Some(v) = get("SWOOP_HARNESS") {
+            self.harness = v;
+        }
         if let Some(v) = get("SWOOP_TRACES") {
             self.traces = matches!(v.trim(), "1" | "true" | "yes" | "on");
+        }
+    }
+
+    /// The agent loop to use. Anything but "naive" is Swoop's own.
+    pub fn harness(&self) -> Harness {
+        if self.harness.trim().eq_ignore_ascii_case("naive") {
+            Harness::Naive {
+                delay: Duration::from_secs(1),
+            }
+        } else {
+            Harness::Swoop
         }
     }
 

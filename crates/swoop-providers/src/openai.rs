@@ -430,7 +430,7 @@ mod tests {
                 height: 4,
             },
             captured_at: Instant::now(),
-            jpeg: Arc::new(vec![9]),
+            image: Arc::new(vec![9]),
             timing: Default::default(),
         };
         let messages = vec![

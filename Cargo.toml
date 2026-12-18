@@ -8,6 +8,7 @@ members = [
     "crates/swoop-safety",
     "crates/swoop-runtime",
     "apps/cli",
+    "apps/bench",
     "apps/desktop/src-tauri",
 ]
 # The desktop app needs its web frontend built first (see apps/desktop/README.md).
@@ -19,6 +20,7 @@ default-members = [
     "crates/swoop-safety",
     "crates/swoop-runtime",
     "apps/cli",
+    "apps/bench",
 ]
 
 [workspace.package]

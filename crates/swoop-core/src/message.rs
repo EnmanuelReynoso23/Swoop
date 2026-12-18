@@ -89,7 +89,7 @@ pub fn kept_images(messages: &[Message], keep: usize) -> (u32, u64) {
         .zip(flags)
         .filter(|(_, k)| *k)
         .filter_map(|(m, _)| m.frame())
-        .fold((0, 0), |(n, b), f| (n + 1, b + f.jpeg.len() as u64))
+        .fold((0, 0), |(n, b), f| (n + 1, b + f.image.len() as u64))
 }
 
 /// Placeholder text used where an old screenshot was dropped.

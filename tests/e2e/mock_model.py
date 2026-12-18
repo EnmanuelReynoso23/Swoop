@@ -9,6 +9,8 @@ Scenarios (pass with --scenario):
   long_wait       ask to wait 20 s (used to test Esc Esc)
   takeover        wait 1.5 s, then click the red button (the test moves the mouse meanwhile)
   teach           circle the button, point at the field, explain, then a sensitive click
+  see_click       click the red button, then done (swoop-bench see-click)
+  reaction        wait briefly until a red button appears, click it, then done
   auto            picks long_wait ("wait"), teach ("show me") or click_and_type
 """
 
@@ -28,13 +30,20 @@ parser.add_argument("--log", default="mock_requests.jsonl")
 args = parser.parse_args()
 
 
+# The search runs on a small copy of the screenshot, so the mock answers in a few
+# milliseconds whatever size Swoop sends. Coordinates are scaled back.
+SEARCH_WIDTH = 480
+
+
 def find_color(img: Image.Image, match) -> tuple[float, float] | None:
     """Center of the largest patch of a color (like a model, ignore small look-alikes)."""
-    rgb = img.convert("RGB")
-    w, h = rgb.size
-    px = rgb.load()
-    step = 2
-    cells = {(x, y) for y in range(0, h, step) for x in range(0, w, step) if match(px[x, y])}
+    w0, h0 = img.size
+    scale = max(1.0, w0 / SEARCH_WIDTH)
+    small = img.convert("RGB").resize((max(1, round(w0 / scale)), max(1, round(h0 / scale))),
+                                      Image.NEAREST)
+    w, h = small.size
+    px = small.load()
+    cells = {(x, y) for y in range(h) for x in range(w) if match(px[x, y])}
     best: list[tuple[int, int]] = []
     while cells:
         stack = [cells.pop()]
@@ -42,7 +51,7 @@ def find_color(img: Image.Image, match) -> tuple[float, float] | None:
         while stack:
             x, y = stack.pop()
             blob.append((x, y))
-            for n in ((x + step, y), (x - step, y), (x, y + step), (x, y - step)):
+            for n in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
                 if n in cells:
                     cells.remove(n)
                     stack.append(n)
@@ -50,7 +59,9 @@ def find_color(img: Image.Image, match) -> tuple[float, float] | None:
             best = blob
     if len(best) < 20:
         return None
-    return sum(p[0] for p in best) / len(best), sum(p[1] for p in best) / len(best)
+    cx = (sum(p[0] for p in best) / len(best) + 0.5) * scale
+    cy = (sum(p[1] for p in best) / len(best) + 0.5) * scale
+    return min(cx, w0 - 1), min(cy, h0 - 1)
 
 
 def is_red(p):
@@ -111,6 +122,18 @@ def plan(messages):
                 ("click", {"x": r[0], "y": r[1], "sensitive": True}),
             ]
         return [("done", {"summary": "showed and pressed the button"})]
+    if scenario in ("see_click", "reaction"):
+        clicked = any(c.get("function", {}).get("name") == "click"
+                      for m in messages[start:] if m.get("role") == "assistant"
+                      for c in m.get("tool_calls") or [])
+        if clicked:
+            return [("done", {"summary": "clicked"})]
+        red = find_color(img, is_red)
+        if red is not None:
+            return [("click", {"x": round(red[0]), "y": round(red[1])}), ("done", {"summary": "clicked"})]
+        if scenario == "reaction" and tool_turns < 300:
+            return [("wait", {"seconds": 0.1})]
+        return [("done", {"summary": "no button"})]
     if scenario == "long_wait":
         if tool_turns == 0:
             return [("wait", {"seconds": 20})]

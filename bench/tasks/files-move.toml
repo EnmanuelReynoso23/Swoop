@@ -1,0 +1,19 @@
+id = "files-move"
+title = "Move a file into a folder"
+app = "pcmanfm"
+tags = ["files"]
+instruction = "In the open file manager, move invoice.pdf into the Archive folder."
+window = "Downloads"
+timeout_s = 150
+setup = '''
+mkdir -p Downloads/Archive
+echo pdf > Downloads/invoice.pdf
+echo jpg > Downloads/photo.jpg
+pcmanfm "$TASK_DIR/Downloads" &
+'''
+check = '''
+test -f Downloads/Archive/invoice.pdf && ! test -e Downloads/invoice.pdf && test -f Downloads/photo.jpg
+'''
+oracle = '''
+mv Downloads/invoice.pdf Downloads/Archive/
+'''

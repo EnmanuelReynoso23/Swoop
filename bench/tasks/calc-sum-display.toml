@@ -1,0 +1,26 @@
+id = "calc-sum-display"
+title = "Add three numbers on a calculator"
+app = "galculator"
+tags = ["calculator"]
+instruction = "In the open calculator, add 1234 + 5678 + 90210 and leave the result on the calculator's display."
+window = "galculator"
+timeout_s = 120
+setup = '''
+galculator &
+'''
+# Reads the display by copying it (Ctrl+C) from the calculator window.
+check = '''
+id=$(xdotool search --onlyvisible --name '^galculator$' | head -1)
+[ -n "$id" ] || exit 1
+xdotool windowactivate "$id" 2>/dev/null; sleep 0.3
+xdotool key ctrl+c
+sleep 0.4
+timeout 5 xclip -o -selection clipboard 2>/dev/null | tr -d '[:space:]' | grep -Eq '^97122([.,]0*)?$'
+'''
+oracle = '''
+id=$(xdotool search --onlyvisible --name '^galculator$' | head -1)
+xdotool windowactivate "$id" 2>/dev/null; sleep 0.3
+# One key at a time, like a person pressing keys.
+for k in 1 2 3 4 plus 5 6 7 8 plus 9 0 2 1 0 Return; do xdotool key "$k"; sleep 0.08; done
+
+'''

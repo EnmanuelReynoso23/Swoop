@@ -148,7 +148,7 @@ impl FakeScreen {
             height: self.height,
             monitor: self.monitor,
             captured_at: Instant::now(),
-            jpeg: Arc::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            image: Arc::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
             timing: Default::default(),
         }
     }

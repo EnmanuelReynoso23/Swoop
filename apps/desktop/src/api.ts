@@ -45,6 +45,8 @@ export interface Settings {
   price_input_per_mtok: number | null;
   price_output_per_mtok: number | null;
   price_cached_per_mtok: number | null;
+  /** "swoop", or "naive" for benchmarks only. */
+  harness: string;
 }
 
 /** One task's timings (see swoop-core's trace module). */

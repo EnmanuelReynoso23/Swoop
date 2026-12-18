@@ -1,0 +1,17 @@
+id = "editor-write-line"
+title = "Write a line and save"
+app = "mousepad"
+tags = ["editor"]
+instruction = "In the open text editor, type the line `Swoop was here` and save the file."
+window = "notes.txt - Mousepad"
+timeout_s = 120
+setup = '''
+: > notes.txt
+mousepad notes.txt &
+'''
+check = '''
+grep -qx 'Swoop was here' notes.txt
+'''
+oracle = '''
+echo 'Swoop was here' > notes.txt
+'''

@@ -1,0 +1,20 @@
+id = "files-rename"
+title = "Rename a file"
+app = "pcmanfm"
+tags = ["files"]
+instruction = "In the open file manager, rename draft.txt to final.txt."
+window = "Documents"
+timeout_s = 120
+setup = '''
+mkdir Documents
+echo draft > Documents/draft.txt
+echo notes > Documents/notes.txt
+pcmanfm "$TASK_DIR/Documents" &
+'''
+check = '''
+test -f Documents/final.txt && ! test -e Documents/draft.txt &&
+grep -qx draft Documents/final.txt && test -f Documents/notes.txt
+'''
+oracle = '''
+mv Documents/draft.txt Documents/final.txt
+'''

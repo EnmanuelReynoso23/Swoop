@@ -1,0 +1,19 @@
+id = "terminal-count-csv"
+title = "Count files of one type"
+app = "xterm"
+tags = ["terminal", "reasoning"]
+instruction = "Using the open terminal, find out how many .csv files are in the data folder and write only that number into a file named answer.txt in the current folder."
+window = "Swoop terminal"
+timeout_s = 120
+setup = '''
+mkdir data
+for i in $(seq 1 12); do echo 'a,b' > data/report$i.csv; done
+for i in 1 2 3 4 5; do echo note > data/note$i.txt; done
+xterm -T 'Swoop terminal' -xrm 'XTerm*allowTitleOps: false' -fa Monospace -fs 13 -geometry 100x30 &
+'''
+check = '''
+[ "$(tr -d '[:space:]' < answer.txt)" = 12 ]
+'''
+oracle = '''
+ls data/*.csv | wc -l > answer.txt
+'''

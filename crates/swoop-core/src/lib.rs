@@ -27,7 +27,7 @@ pub mod trace;
 pub mod traits;
 
 pub use action::{Action, Annotation, Key, MouseButton, Platform, Shape};
-pub use agent::{Agent, AgentConfig, TaskOutcome};
+pub use agent::{Agent, AgentConfig, Harness, TaskOutcome};
 pub use control::Control;
 pub use geometry::{CoordMode, Frame, FrameTiming, Point, Rect};
 pub use message::{Message, ToolCall, ToolResult};

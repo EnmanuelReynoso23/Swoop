@@ -1,0 +1,19 @@
+id = "editor-replace-word"
+title = "Replace a word everywhere"
+app = "mousepad"
+tags = ["editor"]
+instruction = "In the open document, change every \"Monday\" to \"Friday\", then save the file."
+window = "meeting.txt - Mousepad"
+timeout_s = 150
+setup = '''
+printf 'The meeting is on Monday at 10.\nPlease bring the Monday report.\n' > meeting.txt
+mousepad meeting.txt &
+'''
+check = '''
+! grep -q Monday meeting.txt &&
+grep -qx 'The meeting is on Friday at 10.' meeting.txt &&
+grep -qx 'Please bring the Friday report.' meeting.txt
+'''
+oracle = '''
+sed -i 's/Monday/Friday/g' meeting.txt
+'''

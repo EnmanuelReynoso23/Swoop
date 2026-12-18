@@ -1,0 +1,17 @@
+id = "calc-percent"
+title = "Percentage on a calculator, to the clipboard"
+app = "galculator"
+tags = ["calculator", "clipboard"]
+instruction = "Use the open calculator to work out 17% of 2380, then copy the result to the clipboard."
+window = "galculator"
+timeout_s = 150
+setup = '''
+printf '' | xclip -selection clipboard -loops 1 2>/dev/null &
+galculator &
+'''
+check = '''
+timeout 5 xclip -o -selection clipboard 2>/dev/null | tr -d '[:space:]' | grep -Eq '^404[.,]6(0*)$'
+'''
+oracle = '''
+printf '404.6' | xclip -selection clipboard -loops 1
+'''

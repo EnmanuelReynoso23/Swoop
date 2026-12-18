@@ -180,6 +180,23 @@ confirmaciones se cuentan aparte.
   quieres, `price_cached_per_mtok`), en US$ por millón de tokens, en la configuración o
   en los ajustes, y cada traza suma lo que costó la tarea.
 
+## Benchmarks
+
+`swoop-bench` mide a Swoop en una pantalla X11 real y desde afuera: una app de prueba
+anota cuándo apareció un botón y cuándo lo apretaron.
+
+```bash
+bench/run.sh micro                              # captura, codificación, clic, escritura
+bench/run.sh see-click --mock                   # ver → clic con un modelo simulado
+bench/run.sh see-click --mock --harness naive   # el mismo modelo en un loop clásico
+bench/run.sh see-click --mode reaction          # algo nuevo en pantalla → clic, con tu modelo
+bench/run.sh tasks                              # SwoopBench-Linux: 20 tareas en apps reales
+```
+
+`bench/run.sh` levanta una pantalla virtual, así que los benchmarks nunca tocan tu
+sesión. Los resultados, el método y las salvedades están en
+[docs/benchmarks.md](docs/benchmarks.md).
+
 ## Plan
 
 1. **Funciona de punta a punta** (esta versión): comandos de texto, acciones en
