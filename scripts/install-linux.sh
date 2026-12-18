@@ -9,7 +9,8 @@
 # libraries Swoop builds against. Rust comes from rustup and Node.js (only to build
 # the app's interface) from nodejs.org into ~/.cache/swoop, and only when they are
 # missing or too old. The command goes to ~/.local/bin; the app is installed as a
-# .deb, an .rpm or an AppImage. At the end, `swoop doctor` checks everything.
+# .deb or an .rpm (on Arch and CachyOS, into ~/.local/bin with a menu entry). At
+# the end, `swoop doctor` checks everything.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,7 +20,7 @@ for a in "$@"; do
   case "$a" in
     --cli-only) CLI_ONLY=1 ;;
     --no-system) SYSTEM=0 ;;
-    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -103,7 +104,12 @@ install -m 755 "$ROOT/target/release/swoop" "$HOME/.local/bin/swoop"
 echo "Installed $HOME/.local/bin/swoop"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
-  *) warn "$HOME/.local/bin is not in your PATH: add  export PATH=\"\$HOME/.local/bin:\$PATH\"  to ~/.bashrc" ;;
+  *)
+    case "${SHELL:-}" in
+      *fish) warn "$HOME/.local/bin is not in your PATH: run  fish_add_path ~/.local/bin" ;;
+      *zsh) warn "$HOME/.local/bin is not in your PATH: add  export PATH=\"\$HOME/.local/bin:\$PATH\"  to ~/.zshrc" ;;
+      *) warn "$HOME/.local/bin is not in your PATH: add  export PATH=\"\$HOME/.local/bin:\$PATH\"  to ~/.bashrc" ;;
+    esac ;;
 esac
 
 # --- The desktop app --------------------------------------------------------------
@@ -136,15 +142,36 @@ if [ "$CLI_ONLY" = 0 ]; then
   fi
   node --version
 
+  # Arch-based systems (Arch, CachyOS, EndeavourOS, Manjaro): no package, the app
+  # goes to ~/.local/bin with a menu entry (AppImage tools often fail there).
   case "$PM" in
     apt) bundle=deb ;;
     dnf) bundle=rpm ;;
-    *) bundle=appimage ;;
+    *) bundle=none ;;
   esac
-  say "Building the desktop app ($bundle)"
-  (cd "$ROOT/apps/desktop" && npm ci && npx tauri build --bundles "$bundle")
+  say "Building the desktop app (${bundle/none/binary})"
+  if [ "$bundle" = none ]; then
+    (cd "$ROOT/apps/desktop" && npm ci && npx tauri build --no-bundle)
+  else
+    (cd "$ROOT/apps/desktop" && npm ci && npx tauri build --bundles "$bundle")
+  fi
   out="$ROOT/target/release/bundle/$bundle"
   case "$bundle" in
+    none)
+      install -m 755 "$ROOT/target/release/swoop-desktop" "$HOME/.local/bin/swoop-desktop"
+      icons="$HOME/.local/share/icons/hicolor/128x128/apps"
+      mkdir -p "$icons" "$HOME/.local/share/applications"
+      install -m 644 "$ROOT/apps/desktop/src-tauri/icons/128x128.png" "$icons/swoop.png"
+      cat > "$HOME/.local/share/applications/swoop.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Swoop
+Comment=Tell your computer what to do and watch it happen
+Exec=$HOME/.local/bin/swoop-desktop
+Icon=swoop
+Categories=Utility;
+DESKTOP
+      pkg="$HOME/.local/bin/swoop-desktop" ;;
     deb)
       pkg="$(ls -t "$out"/*.deb | head -1)"
       $SUDO apt-get install -y "$pkg" ;;
@@ -172,6 +199,7 @@ Next:
   2. Try it:   swoop -p gemini "open the calculator and compute 17% of 2380"
   3. Or open "Swoop" from your applications menu and press Ctrl+Shift+Space.
 
-If `swoop doctor` says Wayland, log out and choose "Ubuntu on Xorg" (or your
-desktop's X11 session) on the login screen for full control.
+If `swoop doctor` says Wayland, log out and choose an X11 session on the login
+screen for full control: "Ubuntu on Xorg", or "Plasma (X11)" on KDE Plasma 6
+(on Arch/CachyOS install it first: sudo pacman -S plasma-x11-session).
 EOF

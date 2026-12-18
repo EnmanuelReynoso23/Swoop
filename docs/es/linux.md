@@ -40,6 +40,16 @@ engranaje y elige **"Ubuntu on Xorg"** (o "GNOME on Xorg", o "Plasma (X11)").
 
 `swoop doctor` te dice en cuál estás.
 
+**En CachyOS o Arch con KDE Plasma 6**, la sesión X11 viene aparte. Instálala con:
+
+```bash
+sudo pacman -S plasma-x11-session
+```
+
+Después cierra sesión y, en la pantalla de inicio, elige **"Plasma (X11)"**. Con
+GNOME o Hyprland no hay sesión X11: ahí Swoop necesita soporte de Wayland, que
+todavía no está hecho.
+
 ## 3. Conectar una IA
 
 **Gemini** (tiene un plan gratis):
@@ -111,7 +121,7 @@ Si tienes GPU, un modelo local chico puede encontrar lo que la lista no tiene. M
 | `swoop doctor` marca ✗ en *session* | Estás en Wayland: entra con "Ubuntu on Xorg". |
 | ✗ en *model* | Falta la clave: `swoop key gemini` (o la de tu proveedor). |
 | ✗ en *screen elements* | Instala `at-spi2-core`. Swoop igual funciona con píxeles. |
-| `swoop: command not found` | Agrega `~/.local/bin` al PATH: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc` |
+| `swoop: command not found` | Agrega `~/.local/bin` al PATH. En fish (lo normal en CachyOS): `fish_add_path ~/.local/bin`. En bash: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc` |
 | Error 429 de Gemini | Se acabó la cuota gratis del día o del minuto. Swoop reintenta solo. Si sigue, espera o usa otro modelo. |
 | El atajo no abre nada | Otro programa usa Ctrl+Shift+Espacio. Cámbialo en Ajustes de Swoop. |
 
