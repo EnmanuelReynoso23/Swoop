@@ -41,15 +41,25 @@ fails=0
 
 # Wait for a window by name, focus it, and give it a moment.
 focus() {
-  local id=""
-  for _ in $(seq 100); do
+  local id="" t0=$SECONDS
+  for _ in $(seq 300); do
     id=$(xdotool search --onlyvisible --name "$1" 2>/dev/null | head -1) || true
     [ -n "$id" ] && break
     sleep 0.1
   done
-  xdotool windowactivate "$id" 2>/dev/null || true
+  if [ -z "$id" ]; then
+    echo "  (no window named '$1' after $((SECONDS - t0)) s)" >&2
+    return
+  fi
+  xdotool windowactivate --sync "$id" 2>/dev/null || true
+  for _ in $(seq 50); do
+    [ "$(xdotool getactivewindow 2>/dev/null)" == "$id" ] && break
+    sleep 0.1
+  done
   sleep 1
 }
+
+active_window() { xdotool getactivewindow getwindowname 2>/dev/null || echo none; }
 
 check() {
   local app="$1" got="$2" ms="$3"
@@ -57,6 +67,7 @@ check() {
     printf '%-16s exact   (%s ms for %s chars)\n' "$app" "$ms" "${#TEXT}"
   else
     printf '%-16s WRONG\n  want: %q\n  got:  %q\n' "$app" "$TEXT" "$got"
+    echo "  active window: $(active_window)"
     fails=$((fails + 1))
   fi
 }
@@ -71,14 +82,32 @@ copy_all() {
   timeout 5 xclip -selection clipboard -o 2>/dev/null || true
 }
 
+# Type into mousepad on a new file and read the text back: sets ms, got and
+# after (the keyboard state after typing). A slow first start on a CI runner can
+# leave nothing at all (the keys went to no window): that gets one more try with
+# a fresh window. Wrong text is never retried.
+mousepad_case() {
+  local file="$WORK/$1" pid
+  for attempt in 1 2; do
+    rm -f "$file"
+    mousepad --disable-server "$file" >/dev/null 2>&1 &
+    pid=$!
+    PIDS+=($pid)
+    focus "$1"
+    ms=$("$TYPE" "$TEXT")
+    sleep 0.5
+    after="$(python3 "$ROOT/bench/apps/xkb_state.py")"
+    got="$(copy_all)"
+    { kill "$pid" && wait "$pid"; } 2>/dev/null || true
+    [ -n "$got" ] && return
+    echo "  ($1: nothing came back, attempt $attempt; active window: $(active_window))" >&2
+  done
+}
+
 # GTK 3: mousepad.
 if command -v mousepad >/dev/null; then
-  mousepad --disable-server "$WORK/note.txt" >/dev/null 2>&1 &
-  PIDS+=($!)
-  focus 'note.txt'
-  ms=$("$TYPE" "$TEXT")
-  sleep 0.5
-  check mousepad "$(copy_all)" "$ms"
+  mousepad_case note.txt
+  check mousepad "$got" "$ms"
 fi
 
 # The same editor under other keyboard states: a layout with dead keys and
@@ -97,21 +126,12 @@ if command -v mousepad >/dev/null && command -v setxkbmap >/dev/null; then
       fails=$((fails + 1))
       continue
     fi
-    rm -f "$WORK/note-$state.txt"
-    mousepad --disable-server "$WORK/note-$state.txt" >/dev/null 2>&1 &
-    pid=$!
-    PIDS+=($pid)
-    focus "note-$state.txt"
-    ms=$("$TYPE" "$TEXT")
-    sleep 0.5
-    after="$(python3 "$ROOT/bench/apps/xkb_state.py")"
-    got="$(copy_all)"
+    mousepad_case "note-$state.txt"
     check "mousepad/$state" "$got" "$ms"
     if [ "$after" != "$want" ]; then
       echo "mousepad/$state  keyboard state not restored (group, caps: $after, was $want)"
       fails=$((fails + 1))
     fi
-    { kill "$pid" && wait "$pid"; } 2>/dev/null || true
   done
   setxkbmap -layout us
   python3 "$ROOT/bench/apps/xkb_state.py" --caps 0 --group 0 >/dev/null
