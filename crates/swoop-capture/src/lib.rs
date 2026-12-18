@@ -18,7 +18,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 use swoop_core::{Frame, FrameTiming, Rect, Screen};
@@ -382,6 +381,24 @@ pub enum Encoding {
     Png,
 }
 
+/// Downscale RGBA pixels with a SIMD bilinear filter (averages every source pixel,
+/// so thin text stays readable).
+pub fn downscale(img: &RgbaImage, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    use fast_image_resize::{images::Image, images::ImageRef, FilterType, PixelType};
+    use fast_image_resize::{ResizeAlg, ResizeOptions, Resizer};
+    let (w, h) = img.dimensions();
+    let src = ImageRef::new(w, h, img.as_raw(), PixelType::U8x4).map_err(|e| e.to_string())?;
+    let mut dst = Image::new(width, height, PixelType::U8x4);
+    Resizer::new()
+        .resize(
+            &src,
+            &mut dst,
+            &ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)),
+        )
+        .map_err(|e| format!("downscaling failed: {e}"))?;
+    Ok(dst.into_vec())
+}
+
 /// Downscale to `max_width` (0 = keep the full size) and encode.
 pub fn encode_frame(
     seq: u64,
@@ -394,27 +411,33 @@ pub fn encode_frame(
     let started = Instant::now();
     let (w, h) = img.dimensions();
     let scaled;
-    let src = if max_width > 0 && w > max_width {
+    let (sw, sh, rgba): (u32, u32, &[u8]) = if max_width > 0 && w > max_width {
         let nh = ((h as u64 * max_width as u64) / w as u64).max(1) as u32;
-        scaled = image::imageops::thumbnail(img, max_width, nh);
-        &scaled
+        scaled = downscale(img, max_width, nh)?;
+        (max_width, nh, &scaled)
     } else {
-        img
+        (w, h, img.as_raw())
     };
-    let (sw, sh) = src.dimensions();
-    let rgb: Vec<u8> = src
-        .as_raw()
-        .chunks_exact(4)
-        .flat_map(|p| [p[0], p[1], p[2]])
-        .collect();
-    let mut buf = Cursor::new(Vec::with_capacity((sw * sh / 4) as usize));
+    let mut buf = Vec::with_capacity((sw * sh / 4) as usize);
     match encoding {
-        Encoding::Jpeg(quality) => JpegEncoder::new_with_quality(&mut buf, quality.clamp(10, 100))
-            .encode(&rgb, sw, sh, ExtendedColorType::Rgb8)
-            .map_err(|e| format!("JPEG encoding failed: {e}"))?,
-        Encoding::Png => PngEncoder::new(&mut buf)
-            .write_image(&rgb, sw, sh, ExtendedColorType::Rgb8)
-            .map_err(|e| format!("PNG encoding failed: {e}"))?,
+        Encoding::Jpeg(quality) => {
+            let (ew, eh) = (
+                u16::try_from(sw).map_err(|_| "frame too wide for JPEG".to_string())?,
+                u16::try_from(sh).map_err(|_| "frame too tall for JPEG".to_string())?,
+            );
+            jpeg_encoder::Encoder::new(&mut buf, quality.clamp(10, 100))
+                .encode(rgba, ew, eh, jpeg_encoder::ColorType::Rgba)
+                .map_err(|e| format!("JPEG encoding failed: {e}"))?
+        }
+        Encoding::Png => {
+            let rgb: Vec<u8> = rgba
+                .chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+            PngEncoder::new(Cursor::new(&mut buf))
+                .write_image(&rgb, sw, sh, ExtendedColorType::Rgb8)
+                .map_err(|e| format!("PNG encoding failed: {e}"))?
+        }
     }
     Ok(Frame {
         seq,
@@ -422,7 +445,7 @@ pub fn encode_frame(
         height: sh,
         monitor,
         captured_at: at,
-        image: Arc::new(buf.into_inner()),
+        image: Arc::new(buf),
         timing: FrameTiming {
             grab: Duration::ZERO,
             encode: started.elapsed(),

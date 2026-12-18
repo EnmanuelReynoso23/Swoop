@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use swoop_capture::{diff, encode_frame, thumbnail, Encoding, Grabber, XcapGrabber};
+use swoop_capture::{diff, downscale, encode_frame, thumbnail, Encoding, Grabber, XcapGrabber};
 use swoop_core::{Action, Control, Executor, MouseButton, Point};
 use swoop_input::{EnigoExecutor, InputConfig, DEFAULT_REPEAT_KEY_GAP_MS};
 
@@ -137,6 +137,16 @@ pub fn run(root: &Path, opts: &MicroOptions) -> Result<MicroResult, String> {
         width: size.0,
         height: size.1,
     };
+    let nh = (size.1 as u64 * 1280 / size.0.max(1) as u64) as u32;
+    let samples = time_n(opts.frames, || {
+        std::hint::black_box(downscale(&img, 1280, nh).unwrap());
+    });
+    benches.push(bench(
+        "encode.downscale_1280",
+        "downscale to 1280 px only (part of the next line)",
+        "ms",
+        &samples,
+    ));
     for (name, what, width, encoding) in [
         (
             "encode.jpeg_1280",

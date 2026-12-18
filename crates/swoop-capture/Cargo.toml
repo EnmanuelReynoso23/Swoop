@@ -13,6 +13,8 @@ async-trait.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 image.workspace = true
+fast_image_resize.workspace = true
+jpeg-encoder.workspace = true
 xcap.workspace = true
 
 [dev-dependencies]

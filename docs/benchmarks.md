@@ -172,6 +172,25 @@ moves are unchanged. Drags still move slowly, because some apps miss a fast drag
 The typical trial barely changes; the slow tail (a button on the far side of the
 screen) loses about 150 ms.
 
+### Encoding the screen
+
+**Before:** each frame was scaled down with `image`'s thumbnail filter, copied to RGB
+and encoded by `image`'s JPEG encoder: 33 ms per 1080p frame.
+
+**After:** a SIMD convolution filter (`fast_image_resize`, bilinear, split across the
+cores) scales it down, and a SIMD JPEG encoder (`jpeg-encoder`) encodes the RGBA pixels
+directly, with no copy.
+
+| Measure (`swoop-bench micro`, Xeon 2.10 GHz) | Before | After |
+|---|---:|---:|
+| 1080p → 1280 px JPEG q70 (p50) | 33 ms | **11 ms** |
+| of which scaling down | – | 3.9 ms |
+| frame size | 31 KB | **20 KB** |
+
+Smaller frames also mean less to upload on every turn. The JPEG step itself (about
+7 ms) is what is left: the goal of ≤ 8 ms in all needs encoding a frame while the
+model thinks, before Swoop asks for it.
+
 ### Retries, thought signatures and a stop while waiting
 
 Found by measuring with a real model:
@@ -200,6 +219,11 @@ taking turns trial by trial (20 trials each, 6 s apart to stay under the quota).
 | Swoop's own time p50 | 55 ms | 79 ms | |
 | input tokens per task | 6.9k | 6.9k | |
 
+| Gemini 3.1 Flash-Lite, reaction | Swoop | Naive | |
+|---|---:|---:|---|
+| new button → click p50 | 2.02 s | 1.98 s | 1.0× |
+| clicked within 90 s | 16/20 | 19/20 | |
+
 **Goal met:** cold see → click under 1.5 s (900 ms). **Not met:** 10× faster than the
 naive loop. Here is why, measured:
 
@@ -213,6 +237,11 @@ naive loop. Here is why, measured:
 - **The whole task** takes two turns in both loops: the model clicks, looks, and then
   says it is done. Swoop waits about 220 ms for the screen to settle where the naive
   loop sleeps 1 s.
+- **Reaction is no different.** Once the button appears, both loops need one more
+  answer from the model to click it, and that answer took 1–2 s, with long queues.
+  Swoop's 1 s head start on the naive loop's fixed sleep is lost in that noise. The
+  four trials Swoop missed were requests queued past the 90 s limit. Goal not met:
+  reaction under 1.2 s needs a faster answer than this model gives on the free tier.
 - **The free tier queues requests.** Most answers take 0.5–2.5 s, but some take
   12–90 s, whichever loop sent them. That is why the p95 is meaningless here and why
   the loops must take turns.
@@ -238,15 +267,16 @@ _Intel(R) Xeon(R) Processor @ 2.10GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0
 
 | Stage | What | p50 | p95 | Notes |
 |---|---|---:|---:|---|
-| `capture.grab` | grab one full frame of the screen (xcap) | 12 ms | 15 ms | height 1080, width 1920 |
-| `settle.thumbnail` | grayscale thumbnail used to detect changes | 38 µs | 46 µs |  |
+| `capture.grab` | grab one full frame of the screen (xcap) | 14 ms | 18 ms | height 1080, width 1920 |
+| `settle.thumbnail` | grayscale thumbnail used to detect changes | 40 µs | 58 µs |  |
 | `settle.diff` | compare two thumbnails | 3 µs | 3 µs |  |
-| `encode.jpeg_1280` | downscale to 1280 px and encode JPEG q70 (Swoop) | 33 ms | 36 ms | 31 KB |
-| `encode.png_full` | encode the full frame as PNG (naive harness) | 2.4 ms | 3.5 ms | 37 KB |
-| `input.click` | click: from Swoop's executor to the app receiving the press | 1.4 ms | 2.1 ms | key_gap_ms 0, missed 0 |
-| `input.type_ascii` | type 200 ASCII characters | 14632 chars/s | – | chars 200, text exact, executor_ms 7.0, key_gap_ms 0, ms 14.0 |
-| `input.type_spanish` | type 60 characters of Spanish with accents | 8408 chars/s | – | chars 59, text exact, executor_ms 3.0, key_gap_ms 0, ms 7.0 |
-| `input.type_doubled` | type 60 characters full of doubled letters and symbols | 13654 chars/s | – | chars 61, text exact, executor_ms 3.0, key_gap_ms 0, ms 4.0 |
+| `encode.downscale_1280` | downscale to 1280 px only (part of the next line) | 3.9 ms | 5.0 ms |  |
+| `encode.jpeg_1280` | downscale to 1280 px and encode JPEG q70 (Swoop) | 11 ms | 12 ms | 20 KB |
+| `encode.png_full` | encode the full frame as PNG (naive harness) | 2.9 ms | 4.6 ms | 37 KB |
+| `input.click` | click: from Swoop's executor to the app receiving the press | 1.6 ms | 2.1 ms | key_gap_ms 0, missed 0 |
+| `input.type_ascii` | type 200 ASCII characters | 15168 chars/s | – | chars 200, text exact, executor_ms 6.0, key_gap_ms 0, ms 13.0 |
+| `input.type_spanish` | type 60 characters of Spanish with accents | 8715 chars/s | – | chars 59, text exact, executor_ms 3.0, key_gap_ms 0, ms 7.0 |
+| `input.type_doubled` | type 60 characters full of doubled letters and symbols | 16049 chars/s | – | chars 61, text exact, executor_ms 2.0, key_gap_ms 0, ms 4.0 |
 
 ### See → click
 
@@ -256,12 +286,16 @@ _Intel(R) Xeon(R) Processor @ 2.10GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | gemini/gemini-3.1-flash-lite | naive | cold | 20/20 | **974 ms** | 12.01 s | 79 ms | 2.27 s | 1.00 s | 104 ms | 2.0 | 52 |
 | gemini/gemini-3.1-flash-lite | swoop | cold | 20/20 | **900 ms** | 2.88 s | 55 ms | 1.97 s | 222 ms | 97 ms | 2.0 | 95 |
+| gemini/gemini-3.1-flash-lite | naive | reaction | 19/20 | **1.98 s** | 19.27 s | 174 ms | 6.45 s | 2.00 s | 104 ms | 3.0 | 79 |
+| gemini/gemini-3.1-flash-lite | swoop | reaction | 16/20 | **2.02 s** | 16.14 s | 59 ms | 5.10 s | 619 ms | 96 ms | 3.8 | 193 |
 | custom/mock | naive | cold | 30/30 | **362 ms** | 403 ms | 97 ms | 290 ms | 1.00 s | 123 ms | 2.0 | 52 |
 | custom/mock | swoop | cold | 30/30 | **239 ms** | 274 ms | 55 ms | 62 ms | – | 124 ms | 1.0 | 32 |
 | custom/mock | naive | reaction | 30/30 | **976 ms** | 1.30 s | 141 ms | 395 ms | 2.00 s | 124 ms | 3.0 | 86 |
 | custom/mock | swoop | reaction | 30/30 | **411 ms** | 633 ms | 56 ms | 190 ms | 440 ms | 124 ms | 3.0 | 151 |
 
 **gemini/gemini-3.1-flash-lite, cold:** see→click is **1.1× faster** with Swoop's loop than the naive one (900 ms vs 974 ms); the whole task 1.5× (2.35 s vs 3.43 s).
+
+**gemini/gemini-3.1-flash-lite, reaction:** see→click is **1.0× faster** with Swoop's loop than the naive one (2.02 s vs 1.98 s); the whole task 1.5× (5.77 s vs 8.89 s).
 
 **custom/mock, cold:** see→click is **1.5× faster** with Swoop's loop than the naive one (239 ms vs 362 ms); the whole task 6.1× (252 ms vs 1.55 s).
 
@@ -309,8 +343,8 @@ _Intel(R) Xeon(R) Processor @ 2.30GHz · 4 cores · x11 · Swoop 0.1.0_
   click), and about 60 ms is the simulated model.
 - **What gets faster next**, each with before-and-after numbers in
   [Speed-ups](#speed-ups-before-and-after):
-  - **encoding**: 33 ms aims for ≤ 8 ms, and grabbing the screen through shared
-    memory (12 ms) for ≤ 5 ms.
+  - **encoding**: now 11 ms (was 33 ms), aiming for ≤ 8 ms by encoding ahead, and
+    grabbing the screen through shared memory (14 ms) for ≤ 5 ms.
   - **reaction**: 440 ms goes to settling between looks. Waking on the screen's damage
     events instead of comparing frames should cut most of it.
   - **the model's answer**: fewer image tokens and Gemini's native streaming endpoint.
