@@ -51,6 +51,10 @@ enum Cmd {
         /// Skip the benches that move the mouse and type.
         #[arg(long)]
         no_input: bool,
+        /// X server key gaps (ms) to time clicking and typing with, e.g.
+        /// `12,2,0`. Defaults to Swoop's own setting.
+        #[arg(long, value_delimiter = ',')]
+        key_gaps: Vec<u32>,
         #[arg(long, short)]
         out: Option<PathBuf>,
     },
@@ -153,6 +157,7 @@ fn run(cli: Cli) -> Result<(), String> {
             frames,
             clicks,
             no_input,
+            key_gaps,
             out,
         } => {
             let r = micro::run(
@@ -161,6 +166,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     frames,
                     clicks,
                     no_input,
+                    key_gaps,
                 },
             )?;
             eprint!("{}", report::micro_table(&r));

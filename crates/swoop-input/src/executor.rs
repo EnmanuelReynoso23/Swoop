@@ -13,6 +13,10 @@ use tokio::sync::oneshot;
 
 use crate::{glide_path, to_enigo_key};
 
+/// Sent back to back by default: every app measured types doubled letters fine
+/// (see docs/benchmarks.md).
+pub const DEFAULT_REPEAT_KEY_GAP_MS: u32 = 0;
+
 #[derive(Debug, Clone)]
 pub struct InputConfig {
     /// Pointer speed in pixels per second. 0 = jump instantly.
@@ -22,6 +26,9 @@ pub struct InputConfig {
     /// If the real pointer drifts this far from where Swoop put it, the person
     /// has grabbed the mouse: stop and pause.
     pub takeover_px: i32,
+    /// X11 only: pause before pressing the same key twice in a row (the second
+    /// "l" in "hello"), in milliseconds. Raise it if an app drops doubled letters.
+    pub repeat_key_gap_ms: u32,
 }
 
 impl Default for InputConfig {
@@ -30,6 +37,7 @@ impl Default for InputConfig {
             mouse_speed: 4000.0,
             typing_delay: Duration::ZERO,
             takeover_px: 24,
+            repeat_key_gap_ms: DEFAULT_REPEAT_KEY_GAP_MS,
         }
     }
 }
@@ -49,13 +57,21 @@ impl EnigoExecutor {
         thread::Builder::new()
             .name("swoop-input".into())
             .spawn(move || {
-                let mut enigo = Enigo::new(&Settings::default()).map_err(|e| {
+                // enigo asks the X server to wait this long before every mouse
+                // button press and release (its default, 12 ms, delayed each click by
+                // as much). Text goes through our own XTest typer.
+                let settings = Settings {
+                    linux_delay: 0,
+                    ..Settings::default()
+                };
+                let mut typer = typer(&cfg);
+                let mut enigo = Enigo::new(&settings).map_err(|e| {
                     format!("cannot control mouse and keyboard: {e}. On macOS, allow Swoop in System Settings › Privacy & Security › Accessibility.")
                 });
                 let mut worker_cfg = cfg;
                 while let Ok(job) = rx.recv() {
                     let result = match enigo.as_mut() {
-                        Ok(e) => Worker { enigo: e, cfg: &mut worker_cfg, control: &control, pointer: Duration::ZERO }.run(&job.action),
+                        Ok(e) => Worker { enigo: e, typer: typer.as_mut(), cfg: &mut worker_cfg, control: &control, pointer: Duration::ZERO }.run(&job.action),
                         Err(msg) => Err(msg.clone()),
                     };
                     let _ = job.reply.send(result);
@@ -80,8 +96,43 @@ impl Executor for EnigoExecutor {
     }
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+type Typer = crate::x11::X11Typer;
+
+/// Fast typing on X11; elsewhere (and without an X server) enigo types.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn typer(cfg: &InputConfig) -> Option<Typer> {
+    std::env::var_os("DISPLAY")?;
+    match Typer::connect() {
+        Ok(mut t) => {
+            t.repeat_gap = Duration::from_millis(cfg.repeat_key_gap_ms.into());
+            Some(t)
+        }
+        Err(e) => {
+            tracing::warn!("fast X11 typing unavailable, using enigo: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+enum Typer {}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+impl Typer {
+    fn type_text(&mut self, _: &str, _: impl FnMut(usize)) -> Result<(), String> {
+        match *self {}
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn typer(_: &InputConfig) -> Option<Typer> {
+    None
+}
+
 struct Worker<'a> {
     enigo: &'a mut Enigo,
+    typer: Option<&'a mut Typer>,
     cfg: &'a mut InputConfig,
     control: &'a Control,
     /// Time spent gliding the pointer in this action.
@@ -262,6 +313,21 @@ impl Worker<'_> {
     }
 
     fn type_text(&mut self, text: &str) -> Result<(), String> {
+        if let Some(t) = self.typer.as_deref_mut() {
+            let control = self.control;
+            if self.cfg.typing_delay.is_zero() {
+                // Mark each chunk as ours so the takeover monitor ignores it.
+                return t.type_text(text, |n| {
+                    control.mark_agent_input(Duration::from_millis(400 + 2 * n as u64), None)
+                });
+            }
+            for c in text.chars() {
+                control.mark_agent_input(self.cfg.typing_delay + Duration::from_millis(200), None);
+                t.type_text(&c.to_string(), |_| {})?;
+                thread::sleep(self.cfg.typing_delay);
+            }
+            return Ok(());
+        }
         let lines: Vec<&str> = text.split('\n').collect();
         for (i, line) in lines.iter().enumerate() {
             let line = line.trim_end_matches('\r');

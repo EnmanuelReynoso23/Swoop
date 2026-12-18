@@ -4506,6 +4506,8 @@ dependencies = [
  "swoop-core",
  "tokio",
  "tracing",
+ "x11rb",
+ "xkeysym",
 ]
 
 [[package]]

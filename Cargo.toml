@@ -53,6 +53,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "json", "system-proxy"] }
 xcap = "0.10"
 enigo = "0.6"
+x11rb = "0.13"
+xkeysym = "0.2"
 device_query = "4"
 keyring = "4"
 sha2 = "0.10"

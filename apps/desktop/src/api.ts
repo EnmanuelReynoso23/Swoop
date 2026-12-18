@@ -34,6 +34,7 @@ export interface Settings {
   monitor: number | null;
   mouse_speed: number;
   typing_delay_ms: number;
+  repeat_key_gap_ms: number;
   safety: "standard" | "strict" | string;
   confirm: "countdown" | "ask" | string;
   confirm_seconds: number;

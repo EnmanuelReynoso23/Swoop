@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use swoop_capture::{diff, encode_frame, thumbnail, Encoding, Grabber, XcapGrabber};
 use swoop_core::{Action, Control, Executor, MouseButton, Point};
-use swoop_input::{EnigoExecutor, InputConfig};
+use swoop_input::{EnigoExecutor, InputConfig, DEFAULT_REPEAT_KEY_GAP_MS};
 
 use crate::common::{block, now_unix, Host, Stats, TargetApp};
 
@@ -67,6 +67,10 @@ pub struct MicroOptions {
     pub clicks: usize,
     /// Skip the input benches (they move the real mouse).
     pub no_input: bool,
+    /// The X server key gaps to time clicking and typing with (see
+    /// `InputConfig::repeat_key_gap_ms`); the first is reported under the
+    /// plain bench names, the others get an `@<n>ms` suffix.
+    pub key_gaps: Vec<u32>,
 }
 
 pub fn run(root: &Path, opts: &MicroOptions) -> Result<MicroResult, String> {
@@ -163,7 +167,19 @@ pub fn run(root: &Path, opts: &MicroOptions) -> Result<MicroResult, String> {
     }
 
     if let Some(app) = app.as_mut() {
-        benches.extend(input_benches(app, opts.clicks)?);
+        let gaps = if opts.key_gaps.is_empty() {
+            vec![DEFAULT_REPEAT_KEY_GAP_MS]
+        } else {
+            opts.key_gaps.clone()
+        };
+        for (i, gap) in gaps.iter().enumerate() {
+            let suffix = if i == 0 {
+                String::new()
+            } else {
+                format!("@{gap}ms")
+            };
+            benches.extend(input_benches(app, opts.clicks, *gap, &suffix)?);
+        }
     }
 
     Ok(MicroResult {
@@ -185,11 +201,17 @@ fn click(at: (f64, f64)) -> Action {
     }
 }
 
-fn input_benches(app: &mut TargetApp, clicks: usize) -> Result<Vec<Bench>, String> {
+fn input_benches(
+    app: &mut TargetApp,
+    clicks: usize,
+    gap: u32,
+    suffix: &str,
+) -> Result<Vec<Bench>, String> {
     let control = Control::new();
     let exec = Arc::new(EnigoExecutor::new(
         InputConfig {
             mouse_speed: 0.0,
+            repeat_key_gap_ms: gap,
             ..Default::default()
         },
         control.clone(),
@@ -213,12 +235,13 @@ fn input_benches(app: &mut TargetApp, clicks: usize) -> Result<Vec<Bench>, Strin
         }
     }
     let mut b = bench(
-        "input.click",
+        &format!("input.click{suffix}"),
         "click: from Swoop's executor to the app receiving the press",
         "ms",
         &lat,
     );
     b.extra.insert("missed".into(), missed.into());
+    b.extra.insert("key_gap_ms".into(), gap.into());
     out.push(b);
 
     // Typing: characters per second until the app holds the exact text.
@@ -232,6 +255,11 @@ fn input_benches(app: &mut TargetApp, clicks: usize) -> Result<Vec<Bench>, Strin
             "input.type_spanish",
             "type 60 characters of Spanish with accents",
             "¿Qué tal, señora Muñoz? Él comió acá: café, piñón y jamón. ".to_string(),
+        ),
+        (
+            "input.type_doubled",
+            "type 60 characters full of doubled letters and symbols",
+            "Mississippi bookkeeper: 1100 llamas, 2 coffee (50% off) €9.99".to_string(),
         ),
     ];
     for (name, what, text) in texts {
@@ -265,12 +293,17 @@ fn input_benches(app: &mut TargetApp, clicks: usize) -> Result<Vec<Bench>, Strin
         }
         let took = done_at.unwrap_or(t0.elapsed());
         let rate = chars as f64 / took.as_secs_f64();
-        let mut b = bench(name, what, "chars/s", &[rate]);
+        let mut b = bench(&format!("{name}{suffix}"), what, "chars/s", &[rate]);
+        b.extra.insert("key_gap_ms".into(), gap.into());
         b.extra.insert("chars".into(), chars.into());
         b.extra.insert("ms".into(), ms(took).round().into());
         b.extra
             .insert("executor_ms".into(), ms(sent).round().into());
         b.extra.insert("exact".into(), (got == text).into());
+        if got != text {
+            // Benchmark text, never a user's: safe to keep for diagnosis.
+            b.extra.insert("got".into(), got.clone().into());
+        }
         out.push(b);
     }
     app.send("hide")?;

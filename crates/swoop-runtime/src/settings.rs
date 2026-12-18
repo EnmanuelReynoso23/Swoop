@@ -38,6 +38,9 @@ pub struct Settings {
     /// Pointer speed in px/s (0 = instant).
     pub mouse_speed: f64,
     pub typing_delay_ms: u64,
+    /// X11: pause before pressing the same key twice in a row, for apps that drop
+    /// fast repeats (0 = none).
+    pub repeat_key_gap_ms: u32,
 
     // Safety
     /// "standard" or "strict".
@@ -84,6 +87,7 @@ impl Default for Settings {
             monitor: None,
             mouse_speed: 4000.0,
             typing_delay_ms: 0,
+            repeat_key_gap_ms: swoop_input::DEFAULT_REPEAT_KEY_GAP_MS,
             safety: "standard".into(),
             confirm: "countdown".into(),
             confirm_seconds: 3,

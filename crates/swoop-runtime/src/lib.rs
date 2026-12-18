@@ -187,6 +187,7 @@ impl Runtime {
                 InputConfig {
                     mouse_speed: settings.mouse_speed,
                     typing_delay: Duration::from_millis(settings.typing_delay_ms),
+                    repeat_key_gap_ms: settings.repeat_key_gap_ms,
                     ..Default::default()
                 },
                 control.clone(),

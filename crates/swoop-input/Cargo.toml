@@ -15,5 +15,9 @@ tracing.workspace = true
 enigo.workspace = true
 device_query.workspace = true
 
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { workspace = true, features = ["xtest", "xkb"] }
+xkeysym.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

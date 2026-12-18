@@ -56,6 +56,7 @@ bench/run.sh see-click --mock -o bench/results/see-click-mock-swoop-cold.json
 bench/run.sh see-click --mock --harness naive -o bench/results/see-click-mock-naive-cold.json
 bench/run.sh see-click --mock --mode reaction -o bench/results/see-click-mock-swoop-reaction.json
 bench/run.sh tasks --self-test          # check every task's set-up and checker, no model
+bench/typing_apps.sh                    # typing is exact in GTK, xterm and Chromium
 target/release/swoop-bench report bench/results/*.json > results.md
 ```
 
@@ -92,27 +93,80 @@ than 25 % (+15 ms) over `bench/baseline.json`, and puts the tables in the job su
 - Numbers depend on the machine. Every result file records the CPU, the core count,
   the session type and the screen size (nothing that identifies a person).
 
+## Speed-ups, before and after
+
+Each change is measured on the same machine before and after it.
+
+### Typing and clicking (X11)
+
+**Before:** enigo typed one key at a time, and after any character it had to remap (a
+capital, an accent) it asked the X server to wait at least 1 ms before every later
+key. On Xvfb that costs about 6 ms per key event, so a mixed sentence came out at
+about 55 characters a second. It also asked the server to wait 12 ms before every
+mouse button press and release.
+
+**After:** Swoop types through its own XTest typer
+([`crates/swoop-input/src/x11.rs`](../crates/swoop-input/src/x11.rs)):
+
+- It looks each character up in the active layout, with Shift where needed.
+- Anything the layout lacks goes on a spare keycode. All of a text's spare bindings
+  are made before its first key, so the keymap never changes under an app that is
+  still reading keys.
+- Caps Lock is off and the first layout group is locked while it types; both are
+  restored after.
+- Keys go out with no server-side delay, and the typer waits for the server once
+  every 64 keys.
+
+Clicks no longer wait either.
+
+| Measure (`swoop-bench micro`, Xeon 2.10 GHz) | Before | After |
+|---|---:|---:|
+| Click, executor → app sees the press (p50) | 14.5 ms | **1.4 ms** |
+| Type 200 ASCII characters | 54 chars/s (3.7 s) | **14,600 chars/s** (14 ms) |
+| Type 59 characters of Spanish with accents | 188 chars/s | **8,400 chars/s** |
+| Type 61 characters full of doubled letters and symbols | – | **13,700 chars/s** |
+
+Every run is checked character for character in the target app.
+`bench/typing_apps.sh` (also in CI) checks the same in real apps:
+
+- mousepad (GTK 3);
+- xterm;
+- a Chromium textarea;
+- mousepad again under the Spanish layout, with Caps Lock on, and with a second
+  layout group (Russian) active.
+
+The keyboard state must come back unchanged after each run. All are exact: 161
+characters in 5–8 ms each.
+
+What it cannot fix: an app that drops fast repeats of its own accord. For example,
+galculator ignores a digit pressed again right after itself. For such apps,
+`repeat_key_gap_ms` (pause before pressing the same key twice in a row) and
+`typing_delay_ms` (pause after every character) slow typing down.
+
 ## Results
 
-These were measured in a 4-core cloud container (Intel Xeon @ 2.30 GHz, no GPU), on
-Xvfb at 1920×1080, with Swoop 0.1.0. Regenerate them with `swoop-bench report`.
+These were measured in a 4-core cloud container (Intel Xeon, no GPU), on Xvfb at
+1920×1080, with Swoop 0.1.0. The container's CPU changed between runs (2.30 GHz and
+2.10 GHz); each table names the machine it ran on. Regenerate them with
+`swoop-bench report`.
 
 <!-- results -->
 
 ### Pipeline stages
 
-_Intel(R) Xeon(R) Processor @ 2.30GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0_
+_Intel(R) Xeon(R) Processor @ 2.10GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0_
 
 | Stage | What | p50 | p95 | Notes |
 |---|---|---:|---:|---|
-| `capture.grab` | grab one full frame of the screen (xcap) | 9.5 ms | 13 ms | height 1080, width 1920 |
-| `settle.thumbnail` | grayscale thumbnail used to detect changes | 34 µs | 37 µs |  |
-| `settle.diff` | compare two thumbnails | 2 µs | 2 µs |  |
-| `encode.jpeg_1280` | downscale to 1280 px and encode JPEG q70 (Swoop) | 27 ms | 28 ms | 31 KB |
-| `encode.png_full` | encode the full frame as PNG (naive harness) | 1.9 ms | 2.1 ms | 37 KB |
-| `input.click` | click: from Swoop's executor to the app receiving the press | 13 ms | 14 ms | missed 0 |
-| `input.type_ascii` | type 200 ASCII characters | 54 chars/s | – | chars 200, text exact, executor_ms 3675.0, ms 3678.0 |
-| `input.type_spanish` | type 60 characters of Spanish with accents | 194 chars/s | – | chars 59, text exact, executor_ms 303.0, ms 304.0 |
+| `capture.grab` | grab one full frame of the screen (xcap) | 12 ms | 15 ms | height 1080, width 1920 |
+| `settle.thumbnail` | grayscale thumbnail used to detect changes | 38 µs | 46 µs |  |
+| `settle.diff` | compare two thumbnails | 3 µs | 3 µs |  |
+| `encode.jpeg_1280` | downscale to 1280 px and encode JPEG q70 (Swoop) | 33 ms | 36 ms | 31 KB |
+| `encode.png_full` | encode the full frame as PNG (naive harness) | 2.4 ms | 3.5 ms | 37 KB |
+| `input.click` | click: from Swoop's executor to the app receiving the press | 1.4 ms | 2.1 ms | key_gap_ms 0, missed 0 |
+| `input.type_ascii` | type 200 ASCII characters | 14632 chars/s | – | chars 200, text exact, executor_ms 7.0, key_gap_ms 0, ms 14.0 |
+| `input.type_spanish` | type 60 characters of Spanish with accents | 8408 chars/s | – | chars 59, text exact, executor_ms 3.0, key_gap_ms 0, ms 7.0 |
+| `input.type_doubled` | type 60 characters full of doubled letters and symbols | 13654 chars/s | – | chars 61, text exact, executor_ms 3.0, key_gap_ms 0, ms 4.0 |
 
 ### See → click
 
@@ -120,10 +174,10 @@ _Intel(R) Xeon(R) Processor @ 2.30GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0
 
 | Model | Harness | Mode | OK | see→click p50 | p95 | Swoop's own p50 | waiting for the model p50 | settle p50 | pointer p50 | turns | image KB |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| custom/mock | swoop | cold | 30/30 | **250 ms** | 406 ms | 69 ms | 49 ms | – | 142 ms | 1.0 | 32 |
 | custom/mock | naive | cold | 30/30 | **379 ms** | 537 ms | 108 ms | 301 ms | 1.00 s | 143 ms | 2.0 | 52 |
-| custom/mock | swoop | reaction | 30/30 | **384 ms** | 537 ms | 69 ms | 146 ms | 366 ms | 143 ms | 3.0 | 153 |
 | custom/mock | naive | reaction | 30/30 | **1.05 s** | 1.45 s | 160 ms | 384 ms | 2.00 s | 141 ms | 3.0 | 86 |
+| custom/mock | swoop | cold | 30/30 | **250 ms** | 406 ms | 69 ms | 49 ms | – | 142 ms | 1.0 | 32 |
+| custom/mock | swoop | reaction | 30/30 | **384 ms** | 537 ms | 69 ms | 146 ms | 366 ms | 143 ms | 3.0 | 153 |
 
 **custom/mock, cold:** see→click is **1.5× faster** with Swoop's loop than the naive one (250 ms vs 379 ms); the whole task 5.9× (262 ms vs 1.55 s).
 
@@ -169,9 +223,8 @@ _Intel(R) Xeon(R) Processor @ 2.30GHz · 4 cores · x11 · Swoop 0.1.0_
 - **Where the time goes** (cold, 250 ms in all): about 142 ms is the visible
   pointer glide, 69 ms is Swoop itself (capture 10 ms, JPEG encoding 27 ms, the loop
   and the click), and about 49 ms is the simulated model.
-- **What gets faster next** (phase 3 of the plan), each with before-and-after numbers:
-  - **typing**: 54 characters/s is far too slow. Batched XTest and pasting long text
-    aim for ≥ 300 characters/s.
+- **What gets faster next** (phase 3 of the plan), each with before-and-after numbers
+  in [Speed-ups](#speed-ups-before-and-after):
   - **encoding**: 27 ms aims for ≤ 8 ms, and grabbing the screen through shared
     memory for ≤ 5 ms.
   - **reaction**: 366 ms goes to settling between looks. Waking on the screen's damage

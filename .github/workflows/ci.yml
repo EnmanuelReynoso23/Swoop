@@ -115,7 +115,7 @@ jobs:
             libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
             libpipewire-0.3-dev libgbm-dev libegl-dev libwayland-dev \
             xvfb x11-utils xdotool wmctrl xclip openbox python3-tk python3-pil \
-            mousepad galculator pcmanfm gnumeric xterm
+            mousepad galculator pcmanfm gnumeric xterm x11-xkb-utils
       - name: Pipeline stages
         run: bench/run.sh micro -o bench-results/micro.json
         env:
@@ -132,6 +132,8 @@ jobs:
         run: bench/run.sh see-click --mock --trials 10 --mode reaction -o bench-results/see-click-swoop-reaction.json
         env:
           PYTHON: /usr/bin/python3
+      - name: Typing is exact in real apps (GTK, terminal, browser; other layouts, Caps Lock)
+        run: CHROME="$(command -v google-chrome || true)" bench/typing_apps.sh
       - name: Task checkers (self-test)
         run: bench/run.sh tasks --self-test -o bench-results/tasks-self-test.json
         env:
