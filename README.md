@@ -49,6 +49,12 @@ platform, every model, no region locks.
   leaves your computer.
 - **Any model.** Claude, GPT, Gemini, everything on OpenRouter, and local models with
   Ollama, LM Studio or vLLM.
+- **Clicks elements, not just pixels** (Linux). With each screenshot the model gets a
+  numbered list of the buttons, fields and links on screen, read from the
+  accessibility tree (AT-SPI) in 2–4 ms, and can click `element: 12` exactly. Typing
+  into a password field the person did not ask for waits for their OK. An optional
+  small local model on your GPU can find what the list misses
+  ([docs/grounder.md](docs/grounder.md)).
 
 ## Connect an AI
 
@@ -132,6 +138,7 @@ machines: reports are very welcome.
 cargo test                                  # 70+ unit tests, no screen needed
 tests/e2e/run.sh                            # CLI on a virtual screen (Linux, Xvfb)
 tests/e2e/desktop.sh                        # desktop app on a virtual screen
+tests/e2e/a11y.sh                           # element lists, password fields, grounder
 OVERLAY=full tests/e2e/desktop.sh           # same, with the see-through overlay
 ```
 
@@ -187,6 +194,8 @@ bench/run.sh see-click --mock                   # see → click with a simulated
 bench/run.sh see-click --mock --harness naive   # the same model in a classic loop
 bench/run.sh see-click --mode reaction          # new thing on screen → click, your model
 bench/run.sh tasks                              # SwoopBench-Linux: 20 tasks in real apps
+bench/run.sh micro --a11y                       # also time the accessibility tree
+bench/run.sh ground --mock                      # how often a grounder hits the element
 ```
 
 `bench/run.sh` starts a virtual display, so the benchmarks never touch your own
@@ -198,8 +207,8 @@ session. Results, method and caveats are in [docs/benchmarks.md](docs/benchmarks
    takeover, confirmations, safety rules, keychain, OpenRouter sign-in.
 2. **Voice and teaching:** talk to Swoop with live transcription and barge-in, richer
    "show me how" mode, permission onboarding, more sign-in options.
-3. **Speed:** accessibility-tree grounding (click elements, not pixels), changed-region
-   crops, realtime voice+video models, a public see-to-click latency benchmark.
+3. **Speed:** accessibility-tree grounding (click elements, not pixels; done on
+   Linux), a local grounding model (done), changed-region crops, realtime voice+video models, a public see-to-click latency benchmark.
 4. **For everyone:** an AI safety monitor and prompt-injection test suite, OSWorld
    results, signed installers with auto-update, more languages.
 

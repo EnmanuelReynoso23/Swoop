@@ -57,6 +57,14 @@ const en = {
   mouseSpeed: "Mouse speed",
   maxGlide: "Longest pointer move",
   maxGlideHelp: "Moves never take longer than this, however far. Raise it to follow every move.",
+  accessibility: "Read on-screen elements",
+  accessibilityHelp:
+    "Sends the active window's buttons and fields with each screenshot, so the model can click them exactly. Swoop also asks before typing into a password field.",
+  grounder: "Grounding model",
+  grounderHelp:
+    "Optional: a small vision model on your own GPU finds what the main model describes. Model and server URL below.",
+  grounderOff: "Off",
+  grounderCustom: "Other (OpenAI-compatible server)",
   reasoningEffort: "Model thinking",
   reasoningEffortHelp: "For models that reason before answering. Lower is faster.",
   reasoningDefault: "Model default",
@@ -165,6 +173,14 @@ const es: typeof en = {
   mouseSpeed: "Velocidad del mouse",
   maxGlide: "Movimiento más largo del puntero",
   maxGlideHelp: "Ningún movimiento dura más que esto, por lejos que vaya. Súbelo para seguir cada movimiento.",
+  accessibility: "Leer los elementos de la pantalla",
+  accessibilityHelp:
+    "Envía los botones y campos de la ventana activa con cada captura, para que el modelo haga clic exacto. Swoop también pregunta antes de escribir en un campo de contraseña.",
+  grounder: "Modelo de ubicación",
+  grounderHelp:
+    "Opcional: un modelo de visión pequeño en tu propia GPU encuentra lo que el modelo principal describe. Modelo y URL del servidor abajo.",
+  grounderOff: "Apagado",
+  grounderCustom: "Otro (servidor compatible con OpenAI)",
   reasoningEffort: "Razonamiento del modelo",
   reasoningEffortHelp: "Para modelos que razonan antes de responder. Menos es más rápido.",
   reasoningDefault: "El del modelo",

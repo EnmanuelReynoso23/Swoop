@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::common::Host;
+use crate::ground::GroundResult;
 use crate::micro::MicroResult;
 use crate::see_click::SeeClickResult;
 use crate::tasks::TasksResult;
@@ -49,6 +50,14 @@ pub fn micro_table(r: &MicroResult) -> String {
             .iter()
             .map(|(k, v)| match k.as_str() {
                 "bytes" => format!("{} KB", v.as_u64().unwrap_or(0) / 1024),
+                "elements" => format!("{v} elements"),
+                "found" => {
+                    if v.as_bool() == Some(true) {
+                        "found the focused field".into()
+                    } else {
+                        "**wrong element**".into()
+                    }
+                }
                 "exact" => {
                     if v.as_bool() == Some(true) {
                         "text exact".into()
@@ -232,12 +241,14 @@ pub fn from_files(files: &[PathBuf]) -> Result<String, String> {
     let mut micro = Vec::new();
     let mut see = Vec::new();
     let mut tasks = Vec::new();
+    let mut ground = Vec::new();
     for f in files {
         let v = read(f)?;
         match v.get("kind").and_then(|k| k.as_str()) {
             Some("micro") => micro.push(parse::<MicroResult>(f, v)?),
             Some("see_click") => see.push(parse::<SeeClickResult>(f, v)?),
             Some("tasks") => tasks.push(parse::<TasksResult>(f, v)?),
+            Some("ground") => ground.push(parse::<GroundResult>(f, v)?),
             other => return Err(format!("{}: unknown result kind {other:?}", f.display())),
         }
     }
@@ -265,7 +276,50 @@ pub fn from_files(files: &[PathBuf]) -> Result<String, String> {
         s.push_str(&tasks_table(t));
         s.push('\n');
     }
+    if !ground.is_empty() {
+        let _ = writeln!(s, "### Grounding\n\n_{}_\n", host_line(&ground[0].host));
+        let refs: Vec<&GroundResult> = ground.iter().collect();
+        s.push_str(&ground_table(&refs));
+        s.push('\n');
+    }
     Ok(s)
+}
+
+pub fn ground_table(results: &[&GroundResult]) -> String {
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "| Grounder | Image | Asks | Inside the box | p50 | p95 | Misses |"
+    );
+    let _ = writeln!(s, "|---|---:|---:|---:|---:|---:|---|");
+    for r in results {
+        let mut misses: Vec<String> = Vec::new();
+        for i in r.items.iter().filter(|i| !i.hit) {
+            let m = format!("{} \"{}\"", i.role, i.name);
+            if !misses.contains(&m) {
+                misses.push(m);
+            }
+        }
+        let _ = writeln!(
+            s,
+            "| {}{} | {} px | {} | {:.0} % ({}/{}) | {} | {} | {} |",
+            r.grounder,
+            if r.mock { " (simulated)" } else { "" },
+            r.image_width,
+            r.n,
+            r.accuracy * 100.0,
+            r.hits,
+            r.n,
+            ms(r.latency.p50),
+            ms(r.latency.p95),
+            if misses.is_empty() {
+                "–".to_string()
+            } else {
+                misses.join(", ")
+            }
+        );
+    }
+    s
 }
 
 /// Fail when Swoop's own p50 time per task grew more than allowed.
@@ -316,5 +370,54 @@ mod tests {
         assert_eq!(ms(4.25), "4.2 ms");
         assert_eq!(ms(250.4), "250 ms");
         assert_eq!(ms(1530.0), "1.53 s");
+    }
+
+    #[test]
+    fn grounding_table_lists_the_misses() {
+        use crate::common::Stats;
+        use crate::ground::{GroundItem, GroundResult};
+        let item = |name: &str, hit| GroundItem {
+            name: name.into(),
+            role: "button".into(),
+            rect: swoop_core::Rect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            point: Some((5.0, 5.0)),
+            hit,
+            ms: 120.0,
+            error: None,
+        };
+        let r = GroundResult {
+            kind: "ground".into(),
+            version: 1,
+            unix_time: 0.0,
+            host: Host::default(),
+            grounder: "ollama/qwen3-vl:8b".into(),
+            mock: false,
+            image_width: 1280,
+            n: 4,
+            hits: 3,
+            accuracy: 0.75,
+            latency: Stats::of(&[100.0, 120.0, 130.0, 400.0]),
+            items: vec![
+                item("Save", true),
+                item("Open", true),
+                item("OK", true),
+                item("Send", false),
+            ],
+        };
+        let t = ground_table(&[&r]);
+        assert!(
+            t.contains("| ollama/qwen3-vl:8b | 1280 px | 4 | 75 % (3/4) |"),
+            "{t}"
+        );
+        assert!(t.contains("button \"Send\""), "{t}");
+        // Round-trips through a result file.
+        let v = serde_json::to_value(&r).unwrap();
+        let back: GroundResult = serde_json::from_value(v).unwrap();
+        assert_eq!(back.hits, 3);
     }
 }

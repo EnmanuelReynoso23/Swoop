@@ -81,7 +81,8 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
             libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
             libpipewire-0.3-dev libgbm-dev libegl-dev \
-            xvfb x11-utils xdotool imagemagick xcompmgr bc python3-tk python3-pil
+            xvfb x11-utils xdotool imagemagick xcompmgr bc python3-tk python3-pil \
+            openbox dbus at-spi2-core python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -89,6 +90,10 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - name: Command line
         run: tests/e2e/run.sh
+        env:
+          PYTHON: /usr/bin/python3
+      - name: Element lists, password fields and the grounding model (AT-SPI)
+        run: tests/e2e/a11y.sh
         env:
           PYTHON: /usr/bin/python3
       - name: Desktop app (status window)
@@ -115,9 +120,10 @@ jobs:
             libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
             libpipewire-0.3-dev libgbm-dev libegl-dev libwayland-dev \
             xvfb x11-utils xdotool wmctrl xclip openbox python3-tk python3-pil \
-            mousepad galculator pcmanfm gnumeric xterm x11-xkb-utils
-      - name: Pipeline stages
-        run: bench/run.sh micro -o bench-results/micro.json
+            mousepad galculator pcmanfm gnumeric xterm x11-xkb-utils \
+            dbus at-spi2-core python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0
+      - name: Pipeline stages (with the accessibility tree)
+        run: bench/run.sh micro --a11y -o bench-results/micro.json
         env:
           PYTHON: /usr/bin/python3
       - name: See → click, Swoop's loop and the naive one taking turns
@@ -130,6 +136,10 @@ jobs:
           PYTHON: /usr/bin/python3
       - name: Typing is exact in real apps (GTK, terminal, browser; other layouts, Caps Lock)
         run: CHROME="$(command -v google-chrome || true)" bench/typing_apps.sh
+      - name: Grounding benchmark (simulated grounder)
+        run: bench/run.sh ground --mock -o bench-results/ground-mock.json
+        env:
+          PYTHON: /usr/bin/python3
       - name: Task checkers (self-test)
         run: bench/run.sh tasks --self-test -o bench-results/tasks-self-test.json
         env:

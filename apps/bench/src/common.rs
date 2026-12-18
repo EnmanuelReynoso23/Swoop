@@ -171,7 +171,8 @@ impl AppEvent {
     }
 }
 
-/// `bench/apps/see_click.py`, driven through its stdin and stdout. Closed on drop.
+/// A helper app from `bench/apps` (`see_click.py` by default), driven through its
+/// stdin and stdout. Closed on drop.
 pub struct TargetApp {
     child: Child,
     stdin: ChildStdin,
@@ -181,8 +182,13 @@ pub struct TargetApp {
 
 impl TargetApp {
     pub fn start(root: &Path) -> Result<Self, String> {
+        Self::start_script(root, "bench/apps/see_click.py")
+    }
+
+    /// Start another app that speaks the same protocol (`ready` first).
+    pub fn start_script(root: &Path, script: &str) -> Result<Self, String> {
         let mut child = Command::new(python())
-            .arg(root.join("bench/apps/see_click.py"))
+            .arg(root.join(script))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

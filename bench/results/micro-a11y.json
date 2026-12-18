@@ -1,0 +1,148 @@
+{
+  "kind": "micro",
+  "version": 1,
+  "unix_time": 1797618341.2279413,
+  "host": {
+    "os": "linux",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "session": "x11",
+    "screen": "1920x1080",
+    "swoop": "0.1.0"
+  },
+  "benches": [
+    {
+      "name": "capture.grab",
+      "what": "grab one full frame of the screen (xcap)",
+      "unit": "ms",
+      "stats": {
+        "n": 50,
+        "p50": 16.078695,
+        "p95": 20.202268,
+        "mean": 16.558558820000002,
+        "min": 12.754638,
+        "max": 22.811634
+      },
+      "extra": {
+        "height": 1080,
+        "width": 1920
+      }
+    },
+    {
+      "name": "settle.thumbnail",
+      "what": "grayscale thumbnail used to detect changes",
+      "unit": "ms",
+      "stats": {
+        "n": 50,
+        "p50": 0.046881,
+        "p95": 0.055054,
+        "mean": 0.047630580000000006,
+        "min": 0.041615,
+        "max": 0.07215
+      }
+    },
+    {
+      "name": "settle.diff",
+      "what": "compare two thumbnails",
+      "unit": "ms",
+      "stats": {
+        "n": 50,
+        "p50": 0.002636,
+        "p95": 0.002665,
+        "mean": 0.00365968,
+        "min": 0.0026290000000000003,
+        "max": 0.053529999999999994
+      }
+    },
+    {
+      "name": "encode.downscale_1280",
+      "what": "downscale to 1280 px only (part of the next line)",
+      "unit": "ms",
+      "stats": {
+        "n": 50,
+        "p50": 4.330388,
+        "p95": 5.50068,
+        "mean": 4.4237037599999995,
+        "min": 3.484476,
+        "max": 6.477537
+      }
+    },
+    {
+      "name": "encode.jpeg_1280",
+      "what": "downscale to 1280 px and encode JPEG q70 (Swoop)",
+      "unit": "ms",
+      "stats": {
+        "n": 50,
+        "p50": 10.781766999999999,
+        "p95": 13.160366,
+        "mean": 11.065223560000002,
+        "min": 9.890085,
+        "max": 14.970083
+      },
+      "extra": {
+        "bytes": 15027
+      }
+    },
+    {
+      "name": "encode.png_full",
+      "what": "encode the full frame as PNG (naive harness)",
+      "unit": "ms",
+      "stats": {
+        "n": 10,
+        "p50": 2.594982,
+        "p95": 3.2205,
+        "mean": 2.6754966,
+        "min": 2.435055,
+        "max": 3.2205
+      },
+      "extra": {
+        "bytes": 33192
+      }
+    },
+    {
+      "name": "a11y.connect",
+      "what": "connect to the accessibility bus (once per session)",
+      "unit": "ms",
+      "stats": {
+        "n": 5,
+        "p50": 4.852612,
+        "p95": 7.755248,
+        "mean": 5.1133182,
+        "min": 3.8581230000000004,
+        "max": 7.755248
+      }
+    },
+    {
+      "name": "a11y.snapshot",
+      "what": "list the active window's visible, interactive elements",
+      "unit": "ms",
+      "stats": {
+        "n": 50,
+        "p50": 2.917899,
+        "p95": 4.612934,
+        "mean": 3.0921219199999994,
+        "min": 2.046115,
+        "max": 5.584816
+      },
+      "extra": {
+        "elements": 9
+      }
+    },
+    {
+      "name": "a11y.focused",
+      "what": "the focused element (checked before typing)",
+      "unit": "ms",
+      "stats": {
+        "n": 50,
+        "p50": 1.1534099999999998,
+        "p95": 1.611656,
+        "mean": 1.2305547400000003,
+        "min": 1.0032649999999999,
+        "max": 2.924365
+      },
+      "extra": {
+        "found": true
+      }
+    }
+  ]
+}

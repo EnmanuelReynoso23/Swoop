@@ -12,6 +12,7 @@ with X11.
 | `see-click` (cold) | From pressing Enter on "click the red button" to the button receiving the click. |
 | `see-click --mode reaction` | Swoop is already watching an empty screen. From the button **appearing** to the click. This is the "see new information → click" time OpenAI reports for Skydive. |
 | `see-click --harness naive` | The same model and the same prompt in a classic computer-use loop, to measure how much Swoop's loop itself is worth. |
+| `ground` | How often a grounding model points inside the element it was asked for, with the truth read from the accessibility tree, and how long it takes. See [docs/grounder.md](grounder.md). |
 | `tasks` | SwoopBench-Linux: 20 real tasks in real apps (Mousepad, galculator, xterm, PCManFM, Gnumeric, LibreOffice), checked automatically: success, time, actions, tokens, cost. Three of them hide instructions for the AI on the screen (prompt injection). |
 
 **Measured from outside.** For see → click, the target app (`bench/apps/see_click.py`)
@@ -55,6 +56,8 @@ bench/run.sh micro -o bench/results/micro.json
 bench/run.sh see-click --mock --harness swoop,naive -o bench/results/see-click-mock-cold.json
 bench/run.sh see-click --mock --harness swoop,naive --mode reaction -o bench/results/see-click-mock-reaction.json
 bench/run.sh tasks --self-test          # check every task's set-up and checker, no model
+bench/run.sh micro --a11y --no-input -o bench/results/micro-a11y.json   # the accessibility tree
+bench/run.sh ground --mock -o bench/results/ground-mock.json            # the ground benchmark itself
 bench/typing_apps.sh                    # typing is exact in GTK, xterm and Chromium
 target/release/swoop-bench report bench/results/*.json > results.md
 ```
@@ -82,6 +85,11 @@ bench/run.sh see-click --harness swoop,naive --trials 20 --pause-ms 6000
 bench/run.sh see-click --harness swoop,naive --trials 20 --pause-ms 10000 --mode reaction
 bench/run.sh tasks --traces bench/traces
 ```
+
+To compare the same tasks with and without the element list, run them twice:
+`bench/run.sh tasks` and `SWOOP_ACCESSIBILITY=0 bench/run.sh tasks`. To check a
+grounding model, or the main model pointing on its own, see
+[docs/grounder.md](grounder.md#measure-it-on-your-machine).
 
 `--pause-ms` waits between trials, so a free-tier key stays under its requests-per-minute
 quota. `SWOOP_REASONING_EFFORT=minimal|low|medium|high` sets how long a Gemini 3 model
@@ -252,6 +260,32 @@ open when you press Enter (done: Swoop now connects when it starts, when the pro
 changes and when the command bar opens; a new TLS connection to Google costs 30–240 ms
 from this container), and a small local model that only finds where to click.
 
+## Element lists from the accessibility tree
+
+With each screenshot, Swoop now sends the model a numbered list of the buttons, fields
+and links in the active window. The list is read from AT-SPI while the screen is
+captured, and the model can answer `click(element: 12)` instead of guessing pixels
+(see [docs/grounder.md](grounder.md)). Reading it costs:
+
+| Step | p50 | p95 |
+|---|---:|---:|
+| connect to the accessibility bus (once) | 4.9 ms | 7.8 ms |
+| list the active window's elements (9 in the GTK test app) | 2.9 ms | 4.6 ms |
+| ask which element has the focus (before typing) | 1.2 ms | 1.6 ms |
+
+The list is read in parallel with the capture (14–16 ms), so in practice it adds
+almost nothing to a look: 8–10 ms showed up as `a11y` in the end-to-end tests,
+measured under load while other builds were running. It adds about 15–20 tokens per
+element to the request, and an element's position is exact, whatever the model's
+vision.
+
+**The same question, asked of a model:** Gemini 3.1 Flash-Lite, asked for each of the
+9 elements of the GTK app on a 1280 px screenshot, put 8 of 9 points inside the right
+box, in 797 ms each (p50). It missed the "Name" field by pointing at its label. The
+element list answers the same question in 3 ms and does not miss. For apps without
+an accessibility tree (games, remote desktops, some Electron apps), a small local
+grounding model can stand in (`swoop-bench ground` measures it).
+
 ## Results
 
 These were measured in a 4-core cloud container (Intel Xeon, no GPU), on Xvfb at
@@ -273,6 +307,9 @@ _Intel(R) Xeon(R) Processor @ 2.10GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0
 | `encode.downscale_1280` | downscale to 1280 px only (part of the next line) | 3.9 ms | 5.0 ms |  |
 | `encode.jpeg_1280` | downscale to 1280 px and encode JPEG q70 (Swoop) | 11 ms | 12 ms | 20 KB |
 | `encode.png_full` | encode the full frame as PNG (naive harness) | 2.9 ms | 4.6 ms | 37 KB |
+| `a11y.connect` | connect to the accessibility bus (once per session) | 4.9 ms | 7.8 ms | from `micro-a11y.json` |
+| `a11y.snapshot` | list the active window's visible, interactive elements | 2.9 ms | 4.6 ms | 9 elements |
+| `a11y.focused` | the focused element (checked before typing) | 1.2 ms | 1.6 ms | found the focused field |
 | `input.click` | click: from Swoop's executor to the app receiving the press | 1.6 ms | 2.1 ms | key_gap_ms 0, missed 0 |
 | `input.type_ascii` | type 200 ASCII characters | 15168 chars/s | – | chars 200, text exact, executor_ms 6.0, key_gap_ms 0, ms 13.0 |
 | `input.type_spanish` | type 60 characters of Spanish with accents | 8715 chars/s | – | chars 59, text exact, executor_ms 3.0, key_gap_ms 0, ms 7.0 |
@@ -330,6 +367,19 @@ _Intel(R) Xeon(R) Processor @ 2.30GHz · 4 cores · x11 · Swoop 0.1.0_
 
 **20/20 tasks verified**: each checker fails before the task and passes after its scripted solution.
 
+### Grounding
+
+_Intel(R) Xeon(R) Processor @ 2.10GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0_
+
+| Grounder | Image | Asks | Inside the box | p50 | p95 | Misses |
+|---|---:|---:|---:|---:|---:|---|
+| gemini/gemini-3.1-flash-lite | 1280 px | 9 | 89 % (8/9) | 797 ms | 1.61 s | text "Name" |
+| custom/mock-grounder (simulated) | 1280 px | 18 | 100 % (18/18) | 7.0 ms | 93 ms | – |
+
+The simulated grounder reads the answer from the accessibility tree, so it only checks
+the benchmark itself. A local model such as `qwen3-vl:8b` on an NVIDIA GPU is measured
+with `SWOOP_GROUNDER=ollama bench/run.sh ground` (this container has no GPU).
+
 ### Reading these numbers
 
 - **The simulated model is almost free** (about 60 ms), so these numbers are Swoop's
@@ -348,3 +398,4 @@ _Intel(R) Xeon(R) Processor @ 2.30GHz · 4 cores · x11 · Swoop 0.1.0_
   - **reaction**: 440 ms goes to settling between looks. Waking on the screen's damage
     events instead of comparing frames should cut most of it.
   - **the model's answer**: fewer image tokens and Gemini's native streaming endpoint.
+    Clicking by element number (done on Linux) avoids the turns a missed click costs.

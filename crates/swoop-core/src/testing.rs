@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::a11y::{Accessibility, UiElement};
 use crate::action::{Action, Annotation};
 use crate::agent::TaskOutcome;
-use crate::geometry::{Frame, Rect};
+use crate::geometry::{Frame, Point, Rect};
 use crate::message::{frames_to_keep, Message, ToolCall};
 use crate::provider::{EventStream, ModelRequest, Provider, ProviderError, StreamEvent};
-use crate::traits::{AgentStatus, ConfirmRequest, ExecReport, Executor, Screen, Ui};
+use crate::traits::{AgentStatus, ConfirmRequest, ExecReport, Executor, Grounder, Screen, Ui};
 
 /// One step of a scripted model reply.
 #[derive(Debug, Clone)]
@@ -161,6 +162,7 @@ impl FakeScreen {
             captured_at: Instant::now(),
             image: Arc::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
             timing: Default::default(),
+            elements: None,
         }
     }
 }
@@ -252,5 +254,51 @@ impl Ui for RecordingUi {
     }
     fn task_finished(&self, outcome: &TaskOutcome) {
         self.push(format!("finished: {outcome:?}"));
+    }
+}
+
+/// An accessibility tree that always shows the same elements.
+#[derive(Default)]
+pub struct FakeAccessibility {
+    pub elements: Vec<UiElement>,
+    pub focused: Option<UiElement>,
+}
+
+#[async_trait]
+impl Accessibility for FakeAccessibility {
+    async fn snapshot(&self) -> Result<Vec<UiElement>, String> {
+        Ok(self.elements.clone())
+    }
+
+    async fn focused(&self) -> Option<UiElement> {
+        self.focused.clone()
+    }
+}
+
+/// A grounding model that always answers the same point (frame pixels) and
+/// remembers what it was asked.
+pub struct FakeGrounder {
+    pub at: Point,
+    pub asked: Mutex<Vec<String>>,
+}
+
+impl FakeGrounder {
+    pub fn new(at: Point) -> Self {
+        Self {
+            at,
+            asked: Mutex::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl Grounder for FakeGrounder {
+    fn id(&self) -> String {
+        "fake-grounder".into()
+    }
+
+    async fn locate(&self, _frame: &Frame, description: &str) -> Result<Point, String> {
+        self.asked.lock().unwrap().push(description.to_string());
+        Ok(self.at)
     }
 }

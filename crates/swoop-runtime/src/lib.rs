@@ -248,7 +248,18 @@ impl Runtime {
         let (inbox_tx, mut inbox) = unbounded_channel::<String>();
         let (cmd_tx, mut commands) = unbounded_channel::<Command>();
         let ui_for_loop = ui.clone();
+        let mut grounder_spec = settings.grounder_spec();
+        let mut wants_a11y = settings.accessibility;
+        match grounder(grounder_spec.as_ref()) {
+            Ok(g) => agent.set_grounder(g),
+            Err(e) => warnings.push(e),
+        }
         tokio::spawn(async move {
+            let mut a11y: Option<Arc<dyn swoop_core::Accessibility>> = None;
+            if wants_a11y {
+                a11y = accessibility().await;
+                agent.set_accessibility(a11y.clone());
+            }
             loop {
                 tokio::select! {
                     biased;
@@ -261,6 +272,20 @@ impl Runtime {
                                 warm(&provider);
                                 agent.set_provider(r.provider, r.coord_mode);
                                 agent.set_policy(policy(&s));
+                                if s.grounder_spec() != grounder_spec {
+                                    grounder_spec = s.grounder_spec();
+                                    match grounder(grounder_spec.as_ref()) {
+                                        Ok(g) => agent.set_grounder(g),
+                                        Err(e) => ui_for_loop.status(AgentStatus::Error, &e),
+                                    }
+                                }
+                                if s.accessibility != wants_a11y {
+                                    wants_a11y = s.accessibility;
+                                    if wants_a11y && a11y.is_none() {
+                                        a11y = accessibility().await;
+                                    }
+                                    agent.set_accessibility(if wants_a11y { a11y.clone() } else { None });
+                                }
                             }
                             Err(e) => ui_for_loop.status(AgentStatus::Error, &e.to_string()),
                         },
@@ -288,6 +313,25 @@ impl Runtime {
             _monitor: monitor,
         })
     }
+}
+
+/// Connect to the accessibility bus; `None` (logged) where there is none.
+async fn accessibility() -> Option<Arc<dyn swoop_core::Accessibility>> {
+    match swoop_a11y::connect(true).await {
+        Ok(a) => Some(a),
+        Err(e) => {
+            tracing::info!("no element lists: {e}");
+            None
+        }
+    }
+}
+
+/// The grounding model from settings; `Ok(None)` when none is set.
+fn grounder(
+    spec: Option<&swoop_providers::ProviderSpec>,
+) -> Result<Option<Arc<dyn swoop_core::Grounder>>, String> {
+    spec.map(|s| swoop_providers::build_grounder(s).map_err(|e| format!("grounding model: {e}")))
+        .transpose()
 }
 
 /// One line of the `doctor` report.

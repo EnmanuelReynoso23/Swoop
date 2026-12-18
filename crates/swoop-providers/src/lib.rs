@@ -12,6 +12,7 @@
 
 pub mod anthropic;
 pub mod auth;
+pub mod grounder;
 pub mod http;
 pub mod openai;
 pub mod presets;
@@ -19,12 +20,12 @@ pub mod sse;
 
 use std::sync::Arc;
 
-use swoop_core::{CoordMode, Provider, ProviderError};
+use swoop_core::{CoordMode, Grounder, Provider, ProviderError};
 
 pub use presets::{default_coord_mode, preset, Kind, Preset, PRESETS};
 
 /// What the person chose in settings or on the command line.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderSpec {
     pub preset: String,
     pub model: Option<String>,
@@ -58,6 +59,31 @@ pub fn resolve_key(p: &Preset, explicit: Option<&str>) -> Option<String> {
         }
     }
     auth::stored_key(p.id)
+}
+
+/// A grounding model from a preset (`ollama`, `custom`, any OpenAI-compatible
+/// one). The model defaults to the preset's, e.g. `qwen3-vl:8b` for Ollama.
+pub fn build_grounder(spec: &ProviderSpec) -> Result<Arc<dyn Grounder>, ProviderError> {
+    let r = build(spec)?;
+    if r.preset.kind != Kind::OpenAiCompatible {
+        return Err(ProviderError::Config(format!(
+            "{} cannot be a grounding model: it needs an OpenAI-compatible server (Ollama, vLLM, llama.cpp)",
+            r.preset.label
+        )));
+    }
+    let base_url = spec
+        .base_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| r.preset.base_url.to_string());
+    Ok(Arc::new(grounder::OpenAiGrounder {
+        http: http::HttpClient::new()?,
+        preset_id: r.preset.id.to_string(),
+        base_url,
+        api_key: resolve_key(r.preset, spec.api_key.as_deref()),
+        model: r.model,
+        coord_mode: r.coord_mode,
+    }))
 }
 
 pub fn build(spec: &ProviderSpec) -> Result<ResolvedProvider, ProviderError> {

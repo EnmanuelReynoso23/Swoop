@@ -71,6 +71,9 @@ pub fn request_body(model: &str, req: &ModelRequest<'_>) -> Value {
                     } else {
                         json!({"type": "text", "text": OMITTED_FRAME})
                     });
+                    if let Some(list) = f.elements.as_ref().filter(|_| keep[i]) {
+                        c.push(json!({"type": "text", "text": list.text}));
+                    }
                 }
                 c.push(json!({"type": "text", "text": text}));
                 ("user", c)
@@ -115,6 +118,9 @@ pub fn request_body(model: &str, req: &ModelRequest<'_>) -> Value {
                     } else {
                         json!({"type": "text", "text": OMITTED_FRAME})
                     });
+                    if let Some(list) = f.elements.as_ref().filter(|_| keep[i]) {
+                        c.push(json!({"type": "text", "text": list.text}));
+                    }
                 }
                 if let Some(n) = note {
                     c.push(json!({"type": "text", "text": n}));
@@ -292,6 +298,7 @@ mod tests {
             captured_at: Instant::now(),
             image: Arc::new(vec![1, 2, 3]),
             timing: Default::default(),
+            elements: None,
         }
     }
 

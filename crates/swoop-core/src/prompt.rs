@@ -10,6 +10,8 @@ pub struct PromptContext<'a> {
     pub extent: (u32, u32),
     /// Force a reply language (e.g. "es"). `None`: answer in the person's language.
     pub language: Option<&'a str>,
+    /// A grounding model can turn a `target` description into coordinates.
+    pub grounder: bool,
 }
 
 pub fn system_prompt(ctx: &PromptContext<'_>) -> String {
@@ -26,6 +28,12 @@ pub fn system_prompt(ctx: &PromptContext<'_>) -> String {
         Platform::MacOs => "cmd",
         _ => "ctrl",
     };
+    let target = if ctx.grounder {
+        "\n- To point at something that is not in the list, you can pass `target` with a short, \
+unambiguous description (\"the Save button in the dialog\") instead of x and y."
+    } else {
+        ""
+    };
     let language = match ctx.language {
         Some(lang) => format!("Always write to the person in this language: {lang}."),
         None => "Write to the person in the language they use.".to_string(),
@@ -38,6 +46,9 @@ in real time, while they watch.
 # How you see and act
 - You receive a screenshot of the screen with every message. It is always the most recent screen.
 - {coords}
+- Some screenshots come with a numbered list of the active window's elements (buttons, fields, \
+links...) and their positions. To click or point at one of them, pass `element` with its number \
+instead of x and y: it is exact. Use x and y for anything not in the list.{target}
 - Act through the tools. You can call several tools in one reply. They run in order, immediately, \
 while you are still writing, so batch steps you are confident about \
 (for example: click a field, type_text, then press_keys \"enter\").
@@ -87,17 +98,21 @@ mod tests {
             coord_mode: CoordMode::Pixels,
             extent: (1280, 800),
             language: Some("es"),
+            grounder: false,
         });
         assert!(p.contains("1280x800"));
         assert!(p.contains("macOS"));
         assert!(p.contains("language: es"));
+        assert!(!p.contains("`target`"));
         let p = system_prompt(&PromptContext {
             platform: Platform::Linux,
             coord_mode: CoordMode::Normalized1000,
             extent: (1000, 1000),
             language: None,
+            grounder: true,
         });
         assert!(p.contains("0-1000 grid"));
         assert!(p.contains("ctrl"));
+        assert!(p.contains("`target`"));
     }
 }

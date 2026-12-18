@@ -450,6 +450,7 @@ pub fn encode_frame(
             grab: Duration::ZERO,
             encode: started.elapsed(),
         },
+        elements: None,
     })
 }
 

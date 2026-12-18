@@ -7,6 +7,7 @@ members = [
     "crates/swoop-input",
     "crates/swoop-safety",
     "crates/swoop-runtime",
+    "crates/swoop-a11y",
     "apps/cli",
     "apps/bench",
     "apps/desktop/src-tauri",
@@ -19,6 +20,7 @@ default-members = [
     "crates/swoop-input",
     "crates/swoop-safety",
     "crates/swoop-runtime",
+    "crates/swoop-a11y",
     "apps/cli",
     "apps/bench",
 ]
@@ -38,6 +40,7 @@ swoop-capture = { path = "crates/swoop-capture" }
 swoop-input = { path = "crates/swoop-input" }
 swoop-safety = { path = "crates/swoop-safety" }
 swoop-runtime = { path = "crates/swoop-runtime" }
+swoop-a11y = { path = "crates/swoop-a11y" }
 
 anyhow = "1"
 thiserror = "2"
@@ -57,6 +60,7 @@ xcap = "0.10"
 enigo = "0.6"
 x11rb = "0.13"
 xkeysym = "0.2"
+atspi = { version = "0.30", default-features = false, features = ["connection", "proxies", "tokio"] }
 device_query = "4"
 keyring = "4"
 sha2 = "0.10"

@@ -228,6 +228,36 @@ function SettingsPage() {
             <option value="high">high</option>
           </select>
         </Field>
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={form.accessibility}
+            onChange={(e) => set("accessibility", e.target.checked)}
+          />
+          {t.accessibility}
+        </label>
+        <p className="help">{t.accessibilityHelp}</p>
+        <Field label={t.grounder} help={t.grounderHelp}>
+          <select value={form.grounder} onChange={(e) => set("grounder", e.target.value)}>
+            <option value="">{t.grounderOff}</option>
+            <option value="ollama">Ollama</option>
+            <option value="custom">{t.grounderCustom}</option>
+          </select>
+        </Field>
+        {form.grounder !== "" && (
+          <div className="row">
+            <input
+              value={form.grounder_model ?? ""}
+              placeholder="qwen3-vl:8b"
+              onChange={(e) => set("grounder_model", nullable(e.target.value))}
+            />
+            <input
+              value={form.grounder_url ?? ""}
+              placeholder={form.grounder === "ollama" ? "http://localhost:11434/v1" : "http://localhost:8000/v1"}
+              onChange={(e) => set("grounder_url", nullable(e.target.value))}
+            />
+          </div>
+        )}
         <Field label={t.confirm}>
           <select value={form.confirm} onChange={(e) => set("confirm", e.target.value)}>
             <option value="countdown">{t.confirmCountdown}</option>

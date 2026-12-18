@@ -29,6 +29,17 @@ pub struct Settings {
     pub language: Option<String>,
 
     // Vision
+    /// Read the active window's elements (AT-SPI on Linux) and send them with
+    /// every screenshot, so the model can click by element. Also lets Swoop
+    /// confirm before it types into a password field.
+    pub accessibility: bool,
+    /// A grounding model that turns "the Save button" into a point: a preset id
+    /// (`ollama`, `custom`, ...). Empty: off.
+    pub grounder: String,
+    /// The grounding model, e.g. `qwen3-vl:8b`. Empty: the preset's default.
+    pub grounder_model: Option<String>,
+    /// The grounding server's URL. Empty: the preset's.
+    pub grounder_url: Option<String>,
     pub fps: f64,
     pub max_image_width: u32,
     pub jpeg_quality: u8,
@@ -86,6 +97,10 @@ impl Default for Settings {
             max_steps: 80,
             keep_frames: 2,
             language: None,
+            accessibility: true,
+            grounder: String::new(),
+            grounder_model: None,
+            grounder_url: None,
             fps: 12.0,
             max_image_width: 1280,
             jpeg_quality: 70,
@@ -183,6 +198,18 @@ impl Settings {
         if let Some(v) = get("SWOOP_REASONING_EFFORT") {
             self.reasoning_effort = v;
         }
+        if let Some(v) = get("SWOOP_ACCESSIBILITY") {
+            self.accessibility = !matches!(v.trim(), "0" | "false" | "no" | "off");
+        }
+        if let Some(v) = get("SWOOP_GROUNDER") {
+            self.grounder = v;
+        }
+        if let Some(v) = get("SWOOP_GROUNDER_MODEL") {
+            self.grounder_model = Some(v);
+        }
+        if let Some(v) = get("SWOOP_GROUNDER_URL") {
+            self.grounder_url = Some(v);
+        }
         if let Some(v) = get("SWOOP_HARNESS") {
             self.harness = v;
         }
@@ -228,6 +255,17 @@ impl Settings {
             coord_mode: self.coord_mode,
             reasoning_effort: Some(self.reasoning_effort.clone()).filter(|e| !e.trim().is_empty()),
         }
+    }
+
+    /// The grounding model's settings, when one is chosen.
+    pub fn grounder_spec(&self) -> Option<ProviderSpec> {
+        let preset = self.grounder.trim();
+        (!preset.is_empty()).then(|| ProviderSpec {
+            preset: preset.to_string(),
+            model: self.grounder_model.clone().filter(|m| !m.trim().is_empty()),
+            base_url: self.grounder_url.clone().filter(|u| !u.trim().is_empty()),
+            ..Default::default()
+        })
     }
 
     pub fn confirm_mode(&self) -> ConfirmMode {

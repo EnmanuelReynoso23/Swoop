@@ -71,6 +71,8 @@ pub struct MicroOptions {
     /// `InputConfig::repeat_key_gap_ms`); the first is reported under the
     /// plain bench names, the others get an `@<n>ms` suffix.
     pub key_gaps: Vec<u32>,
+    /// Also time the accessibility tree.
+    pub a11y: bool,
 }
 
 pub fn run(root: &Path, opts: &MicroOptions) -> Result<MicroResult, String> {
@@ -190,6 +192,12 @@ pub fn run(root: &Path, opts: &MicroOptions) -> Result<MicroResult, String> {
             };
             benches.extend(input_benches(app, opts.clicks, *gap, &suffix)?);
         }
+    }
+
+    // Close the Tk app first: the accessibility benches bring up their own.
+    drop(app);
+    if opts.a11y {
+        benches.extend(crate::ground::a11y_benches(root, opts.frames)?);
     }
 
     Ok(MicroResult {

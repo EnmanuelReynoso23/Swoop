@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::action::{Action, Annotation};
 use crate::agent::TaskOutcome;
-use crate::geometry::Frame;
+use crate::geometry::{Frame, Point};
 use crate::trace::TaskTrace;
 
 /// Source of screen frames.
@@ -21,6 +21,16 @@ pub trait Screen: Send + Sync {
 
     /// Capture only runs while a task is active, to save CPU and protect privacy.
     fn set_active(&self, _active: bool) {}
+}
+
+/// A small vision model that finds a described target on a screenshot, so the
+/// main model can say *what* to click and leave *where* to it.
+#[async_trait]
+pub trait Grounder: Send + Sync {
+    /// e.g. `ollama/qwen3-vl:8b`.
+    fn id(&self) -> String;
+    /// Where `description` is in `frame`, in the frame's own pixels.
+    async fn locate(&self, frame: &Frame, description: &str) -> Result<Point, String>;
 }
 
 /// Where an action's execution time went.

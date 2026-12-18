@@ -13,6 +13,7 @@ swoop-providers.workspace = true
 swoop-capture.workspace = true
 swoop-input.workspace = true
 swoop-safety.workspace = true
+swoop-a11y.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

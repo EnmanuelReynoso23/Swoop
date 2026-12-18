@@ -27,6 +27,10 @@ export interface Settings {
   max_steps: number;
   keep_frames: number;
   language: string | null;
+  accessibility: boolean;
+  grounder: string;
+  grounder_model: string | null;
+  grounder_url: string | null;
   fps: number;
   max_image_width: number;
   jpeg_quality: number;

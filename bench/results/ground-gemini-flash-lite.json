@@ -1,0 +1,173 @@
+{
+  "kind": "ground",
+  "version": 1,
+  "unix_time": 1797617373.4034078,
+  "host": {
+    "os": "linux",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "session": "x11",
+    "screen": "1920x1080",
+    "swoop": "0.1.0"
+  },
+  "grounder": "gemini/gemini-3.1-flash-lite",
+  "mock": false,
+  "image_width": 1280,
+  "n": 9,
+  "hits": 8,
+  "accuracy": 0.8888888888888888,
+  "latency": {
+    "n": 9,
+    "p50": 797.188812,
+    "p95": 1611.471004,
+    "mean": 880.017334,
+    "min": 541.666844,
+    "max": 1611.471004
+  },
+  "items": [
+    {
+      "name": "Open",
+      "role": "button",
+      "rect": {
+        "x": 241,
+        "y": 210,
+        "width": 140,
+        "height": 48
+      },
+      "point": [
+        309.12,
+        234.36
+      ],
+      "hit": true,
+      "ms": 1067.134105
+    },
+    {
+      "name": "Save",
+      "role": "button",
+      "rect": {
+        "x": 405,
+        "y": 210,
+        "width": 148,
+        "height": 48
+      },
+      "point": [
+        480.0,
+        234.36
+      ],
+      "hit": true,
+      "ms": 797.188812
+    },
+    {
+      "name": "Delete",
+      "role": "button",
+      "rect": {
+        "x": 577,
+        "y": 210,
+        "width": 148,
+        "height": 48
+      },
+      "point": [
+        650.88,
+        234.36
+      ],
+      "hit": true,
+      "ms": 541.666844
+    },
+    {
+      "name": "OK",
+      "role": "button",
+      "rect": {
+        "x": 749,
+        "y": 210,
+        "width": 140,
+        "height": 48
+      },
+      "point": [
+        817.92,
+        235.44000000000003
+      ],
+      "hit": true,
+      "ms": 831.125226
+    },
+    {
+      "name": "Name",
+      "role": "text",
+      "rect": {
+        "x": 405,
+        "y": 282,
+        "width": 320,
+        "height": 40
+      },
+      "point": [
+        309.12,
+        299.1600000000001
+      ],
+      "hit": false,
+      "ms": 764.984707
+    },
+    {
+      "name": "Password",
+      "role": "password text",
+      "rect": {
+        "x": 405,
+        "y": 346,
+        "width": 320,
+        "height": 40
+      },
+      "point": [
+        564.48,
+        366.12
+      ],
+      "hit": true,
+      "ms": 833.1765359999999
+    },
+    {
+      "name": "Remember me",
+      "role": "check box",
+      "rect": {
+        "x": 405,
+        "y": 410,
+        "width": 320,
+        "height": 21
+      },
+      "point": [
+        414.7200000000001,
+        420.11999999999995
+      ],
+      "hit": true,
+      "ms": 697.980413
+    },
+    {
+      "name": "Cancel",
+      "role": "button",
+      "rect": {
+        "x": 577,
+        "y": 455,
+        "width": 148,
+        "height": 48
+      },
+      "point": [
+        650.88,
+        478.44
+      ],
+      "hit": true,
+      "ms": 1611.471004
+    },
+    {
+      "name": "Send",
+      "role": "button",
+      "rect": {
+        "x": 749,
+        "y": 455,
+        "width": 140,
+        "height": 48
+      },
+      "point": [
+        817.92,
+        478.44
+      ],
+      "hit": true,
+      "ms": 775.428359
+    }
+  ]
+}

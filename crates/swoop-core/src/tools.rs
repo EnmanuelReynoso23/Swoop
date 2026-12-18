@@ -25,13 +25,23 @@ fn tool(name: &str, description: &str, parameters: Value) -> ToolSpec {
 const SENSITIVE: &str = "true if this action is hard to undo or affects other people \
     (sending a message or email, posting, paying, buying, deleting permanently, submitting a form)";
 
-/// All the tools, in the order they are offered.
+/// All the tools, in the order they are offered, without a grounding model.
 pub fn tool_specs() -> Vec<ToolSpec> {
+    tool_specs_for(false)
+}
+
+/// All the tools. With `grounder`, pointing tools also take a `target`
+/// description that a grounding model turns into coordinates.
+pub fn tool_specs_for(grounder: bool) -> Vec<ToolSpec> {
     let xy = |extra: Value| {
         let mut props = json!({
             "x": {"type": "number", "description": "X coordinate in the latest screenshot"},
-            "y": {"type": "number", "description": "Y coordinate in the latest screenshot"}
+            "y": {"type": "number", "description": "Y coordinate in the latest screenshot"},
+            "element": {"type": "integer", "description": "instead of x and y: the number of an element from the latest element list (exact)"}
         });
+        if grounder {
+            props["target"] = json!({"type": "string", "description": "instead of x and y: what to point at, e.g. \"the blue Save button in the dialog\""});
+        }
         if let (Some(p), Some(e)) = (props.as_object_mut(), extra.as_object()) {
             p.extend(e.clone());
         }
@@ -49,7 +59,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "modifiers": {"type": "array", "items": {"type": "string"}, "description": "keys held while clicking, e.g. [\"shift\"]"},
                     "sensitive": {"type": "boolean", "description": SENSITIVE}
                 })),
-                "required": ["x", "y"]
+                "required": []
             }),
         ),
         tool(
@@ -85,7 +95,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
                     "amount": {"type": "integer", "minimum": 1, "maximum": 50, "description": "wheel notches, default 3"}
                 })),
-                "required": ["x", "y", "direction"]
+                "required": ["direction"]
             }),
         ),
         tool(
@@ -103,7 +113,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         tool(
             "move_mouse",
             "Move the pointer without clicking (e.g. to reveal a tooltip or menu).",
-            json!({"type": "object", "properties": xy(json!({})), "required": ["x", "y"]}),
+            json!({"type": "object", "properties": xy(json!({})), "required": []}),
         ),
         tool(
             "wait",
@@ -158,6 +168,17 @@ mod tests {
     use crate::action::{Action, Platform};
 
     #[test]
+    fn pointing_tools_take_an_element_and_a_target_only_with_a_grounder() {
+        let names = ["click", "move_mouse", "scroll"];
+        for (grounder, specs) in [(false, tool_specs()), (true, tool_specs_for(true))] {
+            for s in specs.iter().filter(|s| names.contains(&s.name.as_str())) {
+                assert!(s.parameters["properties"].get("element").is_some());
+                assert_eq!(s.parameters["properties"].get("target").is_some(), grounder);
+            }
+        }
+    }
+
+    #[test]
     fn every_tool_parses_from_its_required_args() {
         for spec in tool_specs() {
             let mut args = serde_json::Map::new();
@@ -175,7 +196,7 @@ mod tests {
                 };
                 args.insert(name.to_string(), v);
             }
-            if spec.name == "annotate" {
+            if spec.parameters["properties"].get("element").is_some() || spec.name == "annotate" {
                 args.insert("x".into(), json!(1));
                 args.insert("y".into(), json!(1));
             }

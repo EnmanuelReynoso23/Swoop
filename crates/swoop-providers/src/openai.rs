@@ -89,6 +89,9 @@ pub fn request_body(model: &str, max_tokens_field: &str, req: &ModelRequest<'_>)
                     } else {
                         json!({"type": "text", "text": OMITTED_FRAME})
                     });
+                    if let Some(list) = f.elements.as_ref().filter(|_| keep[i]) {
+                        parts.push(json!({"type": "text", "text": list.text}));
+                    }
                 }
                 messages.push(json!({"role": "user", "content": parts}));
             }
@@ -140,6 +143,9 @@ pub fn request_body(model: &str, max_tokens_field: &str, req: &ModelRequest<'_>)
                     } else {
                         json!({"type": "text", "text": OMITTED_FRAME})
                     });
+                    if let Some(list) = f.elements.as_ref().filter(|_| keep[i]) {
+                        parts.push(json!({"type": "text", "text": list.text}));
+                    }
                 }
                 if !parts.is_empty() {
                     messages.push(json!({"role": "user", "content": parts}));
@@ -459,6 +465,7 @@ mod tests {
             captured_at: Instant::now(),
             image: Arc::new(vec![9]),
             timing: Default::default(),
+            elements: None,
         };
         let messages = vec![
             Message::User {

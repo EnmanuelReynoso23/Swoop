@@ -14,6 +14,7 @@
 //! Nothing in this crate touches the real screen, mouse or network, so it is fully
 //! unit-testable with the fakes in [`testing`].
 
+pub mod a11y;
 pub mod action;
 pub mod agent;
 pub mod control;
@@ -26,6 +27,7 @@ pub mod tools;
 pub mod trace;
 pub mod traits;
 
+pub use a11y::{Accessibility, ElementList, UiElement};
 pub use action::{Action, Annotation, Key, MouseButton, Platform, Shape};
 pub use agent::{Agent, AgentConfig, Harness, TaskOutcome};
 pub use control::Control;
@@ -35,5 +37,6 @@ pub use provider::{EventStream, ModelRequest, Provider, ProviderError, StreamEve
 pub use tools::ToolSpec;
 pub use trace::{Pricing, RequestStats, Stage, TaskTrace, Usage};
 pub use traits::{
-    AgentStatus, ConfirmMode, ConfirmRequest, ExecReport, Executor, Policy, Screen, Ui, Verdict,
+    AgentStatus, ConfirmMode, ConfirmRequest, ExecReport, Executor, Grounder, Policy, Screen, Ui,
+    Verdict,
 };

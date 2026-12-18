@@ -17,6 +17,8 @@ swoop-core.workspace = true
 swoop-capture.workspace = true
 swoop-input.workspace = true
 swoop-runtime.workspace = true
+swoop-providers.workspace = true
+swoop-a11y.workspace = true
 tokio = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true

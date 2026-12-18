@@ -75,6 +75,8 @@ pub struct Frame {
     pub image: Arc<Vec<u8>>,
     /// How long producing this frame took, for traces.
     pub timing: FrameTiming,
+    /// The active window's interactive elements, when accessibility is on.
+    pub elements: Option<Arc<crate::a11y::ElementList>>,
 }
 
 /// Time spent producing a frame.
@@ -93,6 +95,10 @@ impl fmt::Debug for Frame {
             .field("size", &(self.width, self.height))
             .field("monitor", &self.monitor)
             .field("image_bytes", &self.image.len())
+            .field(
+                "elements",
+                &self.elements.as_ref().map(|e| e.elements.len()),
+            )
             .finish()
     }
 }
@@ -163,6 +169,7 @@ mod tests {
             captured_at: Instant::now(),
             image: Arc::new(vec![]),
             timing: FrameTiming::default(),
+            elements: None,
         }
     }
 

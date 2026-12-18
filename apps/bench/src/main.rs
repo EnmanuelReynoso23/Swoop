@@ -9,6 +9,7 @@
 //! swoop-bench see-click --mode reaction          # new thing on screen → click
 //! swoop-bench tasks --self-test                  # check the task checkers
 //! swoop-bench tasks                              # SwoopBench-Linux with your model
+//! swoop-bench ground --mock                      # how well a grounder finds things
 //! swoop-bench report bench/results/*.json        # Markdown tables
 //! swoop-bench compare bench/baseline.json new.json
 //! ```
@@ -18,6 +19,7 @@
 //! `bench/run.sh`) or leave the computer alone while they run.
 
 mod common;
+mod ground;
 mod micro;
 mod report;
 mod see_click;
@@ -55,6 +57,29 @@ enum Cmd {
         /// `12,2,0`. Defaults to Swoop's own setting.
         #[arg(long, value_delimiter = ',')]
         key_gaps: Vec<u32>,
+        /// Also time the accessibility tree (AT-SPI): needs a session bus and
+        /// GTK 3 for Python (`bench/run.sh` starts the bus).
+        #[arg(long)]
+        a11y: bool,
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
+    /// How often a grounding model points inside the element it was asked for,
+    /// with the truth read from the accessibility tree. See docs/grounder.md.
+    Ground {
+        /// Ask the simulated grounder: checks the benchmark itself.
+        #[arg(long)]
+        mock: bool,
+        /// Ask Swoop's main model instead of the grounding model (it must speak
+        /// the OpenAI API: Gemini, OpenAI, OpenRouter, Ollama...).
+        #[arg(long)]
+        main_model: bool,
+        /// How many times to ask for each element.
+        #[arg(long, default_value_t = 1)]
+        rounds: usize,
+        /// Width of the screenshot, as Swoop sends it.
+        #[arg(long, default_value_t = 1280)]
+        width: u32,
         #[arg(long, short)]
         out: Option<PathBuf>,
     },
@@ -164,6 +189,7 @@ fn run(cli: Cli) -> Result<(), String> {
             clicks,
             no_input,
             key_gaps,
+            a11y,
             out,
         } => {
             let r = micro::run(
@@ -173,6 +199,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     clicks,
                     no_input,
                     key_gaps,
+                    a11y,
                 },
             )?;
             eprint!("{}", report::micro_table(&r));
@@ -267,6 +294,31 @@ fn run(cli: Cli) -> Result<(), String> {
                 return Err(format!("{failed} task(s) failed their self-test"));
             }
             Ok(())
+        }
+        Cmd::Ground {
+            mock,
+            main_model,
+            rounds,
+            width,
+            out,
+        } => {
+            let s = Settings::load()?;
+            let spec = if main_model {
+                Some(s.provider_spec())
+            } else {
+                s.grounder_spec()
+            };
+            let r = ground::run(
+                &root,
+                &ground::Options {
+                    mock,
+                    spec,
+                    rounds,
+                    width,
+                },
+            )?;
+            eprint!("{}", report::ground_table(&[&r]));
+            save_or_print(&out, &r)
         }
         Cmd::Report { files, out } => {
             let md = report::from_files(&files)?;

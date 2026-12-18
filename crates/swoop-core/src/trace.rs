@@ -118,10 +118,14 @@ pub enum Stage {
     Confirm,
     /// The person took over the mouse.
     Paused,
+    /// Reading the active window's elements, past the capture it runs alongside.
+    A11y,
+    /// Asking the grounding model where a described target is.
+    Ground,
 }
 
 impl Stage {
-    pub const ALL: [Stage; 9] = [
+    pub const ALL: [Stage; 11] = [
         Stage::Capture,
         Stage::Settle,
         Stage::Request,
@@ -131,6 +135,8 @@ impl Stage {
         Stage::Wait,
         Stage::Confirm,
         Stage::Paused,
+        Stage::A11y,
+        Stage::Ground,
     ];
 
     pub fn name(self) -> &'static str {
@@ -144,6 +150,8 @@ impl Stage {
             Stage::Wait => "wait",
             Stage::Confirm => "confirm",
             Stage::Paused => "paused",
+            Stage::A11y => "a11y",
+            Stage::Ground => "ground",
         }
     }
 }
@@ -277,7 +285,7 @@ impl TaskTrace {
         let t = self.stage_totals();
         let get = |k: &str| t.get(k).copied().unwrap_or(0.0);
         let build: f64 = self.turns.iter().map(|t| t.build_ms).sum();
-        get("capture") + get("input") + get("other") + build
+        get("capture") + get("a11y") + get("input") + get("other") + build
     }
 
     /// One line for the end of a task, e.g.
@@ -363,8 +371,8 @@ impl TaskTrace {
         })];
         let lane = |stage: Stage| -> u32 {
             match stage {
-                Stage::Capture | Stage::Settle => 1,
-                Stage::Request | Stage::Model => 2,
+                Stage::Capture | Stage::Settle | Stage::A11y => 1,
+                Stage::Request | Stage::Model | Stage::Ground => 2,
                 Stage::Pointer | Stage::Input | Stage::Wait => 3,
                 Stage::Confirm | Stage::Paused => 4,
             }

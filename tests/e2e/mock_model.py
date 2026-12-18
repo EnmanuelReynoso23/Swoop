@@ -18,6 +18,7 @@ import argparse
 import base64
 import io
 import json
+import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -83,6 +84,87 @@ def last_image(messages):
     return None
 
 
+def element_number(messages, name):
+    """The number of the element called `name` in the newest element list."""
+    for m in reversed(messages):
+        content = m.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            text = part.get("text", "")
+            if text.startswith("Elements on screen"):
+                for line in text.splitlines():
+                    found = re.match(r'\[(\d+)\] .*? "(.*)" at', line)
+                    if found and found.group(2) == name:
+                        return int(found.group(1))
+                return None
+    return None
+
+
+def elements_plan(text, tool_turns, messages):
+    """Scenario `elements`: click and type by element number, or by description."""
+    if tool_turns > 0:
+        return [("done", {"summary": "done with elements"})]
+    quoted = re.findall(r'"([^"]+)"', text)
+    if text.startswith("press") and quoted:
+        n = element_number(messages, quoted[0])
+        if n is None:
+            return [("done", {"summary": f"no element {quoted[0]}"})]
+        return [("click", {"element": n})]
+    if text.startswith("log in") and quoted:
+        name, password = element_number(messages, "Name"), element_number(messages, "Password")
+        if name is None or password is None:
+            return [("done", {"summary": "no login fields"})]
+        return [
+            ("click", {"element": name}),
+            ("type_text", {"text": quoted[0]}),
+            ("click", {"element": password}),
+            ("type_text", {"text": "s3cret!"}),
+        ]
+    if text.startswith("find") and quoted:
+        return [("click", {"target": f"the {quoted[0]} button"})]
+    return [("done", {"summary": "unknown elements instruction"})]
+
+
+def ground(body):
+    """Pretend to be a grounding model: find the named widget through AT-SPI and
+    answer its center in the screenshot's pixels."""
+    import warnings
+    import gi
+    warnings.simplefilter("ignore", DeprecationWarning)
+    gi.require_version("Atspi", "2.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Atspi, Gdk
+    content = body["messages"][-1]["content"]
+    prompt = " ".join(p.get("text", "") for p in content if p.get("type") == "text")
+    # `the "Save" push button` (the ground benchmark) or `the Save button` (agent).
+    m = re.search(r'Find this on the screenshot: the "(.+?)" (.+?)\n', prompt)
+    if m:
+        wanted, role = m.group(1), m.group(2)
+    else:
+        m = re.search(r"Find this on the screenshot: the (.+?) button", prompt)
+        if not m:
+            return "I cannot find it."
+        wanted, role = m.group(1), "push button"
+    img = last_image(body["messages"])
+    screen = Gdk.Screen.get_default()
+    sw, sh = screen.get_width(), screen.get_height()
+    desktop = Atspi.get_desktop(0)
+    stack = [desktop.get_child_at_index(i) for i in range(desktop.get_child_count())]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        # The Rust crate says "button" where libatspi says "push button".
+        if node.get_name() == wanted and node.get_role_name().removeprefix("push ") == role.removeprefix("push "):
+            r = node.get_extents(Atspi.CoordType.SCREEN)
+            x = (r.x + r.width / 2) * img.size[0] / sw
+            y = (r.y + r.height / 2) * img.size[1] / sh
+            return f"The {wanted} {role} is at ({x:.0f}, {y:.0f})."
+        stack.extend(node.get_child_at_index(i) for i in range(node.get_child_count()))
+    return "I cannot find it."
+
+
 def plan(messages):
     """Return the tool calls for this turn as (name, args) pairs."""
     # Swoop keeps the conversation across tasks: count only this task's turns, i.e.
@@ -110,6 +192,11 @@ def plan(messages):
         low = text.lower()
         scenario = ("long_wait" if "wait" in low else
                     "teach" if "show me" in low else "click_and_type")
+    if scenario == "elements":
+        content = messages[start].get("content")
+        text = content if isinstance(content, str) else " ".join(
+            p.get("text", "") for p in content if p.get("type") == "text")
+        return elements_plan(text.strip(), tool_turns, messages)
     if scenario == "teach":
         if tool_turns == 0:
             red, yellow = find_color(img, is_red), find_color(img, is_yellow)
@@ -166,6 +253,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         received = time.time()
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if body.get("stream") is False:
+            answer = ground(body)
+            with open(args.log, "a") as fh:
+                fh.write(json.dumps({"t": received, "model": body.get("model"), "grounder": answer}) + "\n")
+            reply = json.dumps({"choices": [{"message": {"role": "assistant", "content": answer}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+            return
         messages = body["messages"]
         img = last_image(messages)
         calls = plan(messages)

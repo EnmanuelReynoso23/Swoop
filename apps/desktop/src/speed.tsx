@@ -8,8 +8,8 @@ type Group = "model" | "screen" | "hands" | "waiting" | "swoop";
 
 // Fixed order; the colors are a validated dark categorical set (see styles.css).
 const GROUPS: { id: Group; stages: string[] }[] = [
-  { id: "model", stages: ["model", "request"] },
-  { id: "screen", stages: ["capture", "settle"] },
+  { id: "model", stages: ["model", "request", "ground"] },
+  { id: "screen", stages: ["capture", "settle", "a11y"] },
   { id: "hands", stages: ["pointer", "input"] },
   { id: "waiting", stages: ["wait", "confirm", "paused"] },
   { id: "swoop", stages: ["other"] },

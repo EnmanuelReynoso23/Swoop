@@ -15,19 +15,25 @@ use futures::StreamExt;
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::a11y::{Accessibility, ElementList};
 use crate::action::{Action, Platform};
 use crate::control::Control;
-use crate::geometry::{CoordMode, Frame};
+use crate::geometry::{CoordMode, Frame, Point};
 use crate::message::{Message, ToolCall, ToolResult};
 use crate::prompt::{system_prompt, PromptContext};
 use crate::provider::{ModelRequest, Provider, StreamEvent};
-use crate::tools::{tool_specs, ToolSpec};
+use crate::tools::{tool_specs, tool_specs_for, ToolSpec};
 use crate::trace::{
     action_label, frame_info, CallTrace, FrameInfo, Pricing, Recorder, Stage, TaskTrace,
 };
 use crate::traits::{
-    AgentStatus, ConfirmMode, ConfirmRequest, Executor, Policy, Screen, Ui, Verdict,
+    AgentStatus, ConfirmMode, ConfirmRequest, Executor, Grounder, Policy, Screen, Ui, Verdict,
 };
+
+/// How long reading the element list may take before Swoop goes on without it.
+const A11Y_TIMEOUT: Duration = Duration::from_millis(300);
+/// How long asking which element has the focus may take.
+const FOCUS_TIMEOUT: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
@@ -140,6 +146,15 @@ fn apply(
     stop
 }
 
+/// An element number as models send it: `12`, `"12"` or `"[12]"`.
+fn element_id(v: &serde_json::Value) -> Option<u32> {
+    match v {
+        serde_json::Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()),
+        serde_json::Value::String(s) => s.trim().trim_matches(['[', ']', '#']).parse().ok(),
+        _ => None,
+    }
+}
+
 pub struct Agent {
     cfg: AgentConfig,
     provider: Arc<dyn Provider>,
@@ -151,6 +166,8 @@ pub struct Agent {
     tools: Vec<ToolSpec>,
     history: Vec<Message>,
     last_trace: Option<TaskTrace>,
+    a11y: Option<Arc<dyn Accessibility>>,
+    grounder: Option<Arc<dyn Grounder>>,
 }
 
 impl Agent {
@@ -174,7 +191,22 @@ impl Agent {
             tools: tool_specs(),
             history: Vec::new(),
             last_trace: None,
+            a11y: None,
+            grounder: None,
         }
+    }
+
+    /// Send the active window's elements with every screenshot, and confirm
+    /// before typing into a password field.
+    pub fn set_accessibility(&mut self, a11y: Option<Arc<dyn Accessibility>>) {
+        self.a11y = a11y;
+    }
+
+    /// Let the model point at things by description (`target`), resolved by a
+    /// grounding model.
+    pub fn set_grounder(&mut self, grounder: Option<Arc<dyn Grounder>>) {
+        self.tools = tool_specs_for(grounder.is_some());
+        self.grounder = grounder;
     }
 
     pub fn history(&self) -> &[Message] {
@@ -496,21 +528,139 @@ impl Agent {
         settle: bool,
     ) -> Result<(Frame, (Instant, FrameInfo)), String> {
         let start = Instant::now();
-        let frame = if settle {
-            self.screen.settled(self.cfg.settle_timeout).await
-        } else {
-            self.screen.fresh().await
-        }
-        .map_err(|e| format!("screen capture failed: {e}"))?;
-        let end = Instant::now();
+        let capture = async {
+            let f = if settle {
+                self.screen.settled(self.cfg.settle_timeout).await
+            } else {
+                self.screen.fresh().await
+            };
+            (f, Instant::now())
+        };
+        let read_elements = |a11y: Arc<dyn Accessibility>| async move {
+            let e = tokio::time::timeout(A11Y_TIMEOUT, a11y.snapshot()).await;
+            let e = match e {
+                Ok(Ok(e)) => Some(e),
+                Ok(Err(err)) => {
+                    tracing::debug!("no element list: {err}");
+                    None
+                }
+                Err(_) => {
+                    tracing::debug!("no element list: took over {A11Y_TIMEOUT:?}");
+                    None
+                }
+            };
+            (e, Instant::now())
+        };
+        let ((frame, end), elements) = match self.a11y.clone() {
+            None => (capture.await, None),
+            // After actions the elements must be read once the screen has settled.
+            Some(a) if settle => {
+                let c = capture.await;
+                (c, Some(read_elements(a).await))
+            }
+            // A fresh look: read them while the screenshot is taken.
+            Some(a) => {
+                let (c, e) = tokio::join!(capture, read_elements(a));
+                (c, Some(e))
+            }
+        };
+        let mut frame = frame.map_err(|e| format!("screen capture failed: {e}"))?;
         let (stage, kind) = if settle {
             (Stage::Settle, "settle")
         } else {
             (Stage::Capture, "fresh")
         };
         rec.span(stage, start, end, "");
-        let info = frame_info(&frame, end - start, kind);
+        let mut done = end;
+        if let Some((list, at)) = elements {
+            if at > end {
+                rec.span(Stage::A11y, end, at, "");
+                done = at;
+            }
+            frame.elements = list
+                .and_then(|l| ElementList::new(l, &frame, self.cfg.coord_mode))
+                .map(Arc::new);
+        }
+        let info = frame_info(&frame, done - start, kind);
         Ok((frame, (start, info)))
+    }
+
+    /// Turn `element` (a number from the element list) or `target` (a description,
+    /// with a grounding model) into `x`/`y`. `None`: the call needs no change.
+    async fn resolve_target(
+        &self,
+        call: &ToolCall,
+        frame: &Frame,
+        rec: &mut Recorder,
+    ) -> Result<Option<serde_json::Value>, String> {
+        if !matches!(call.name.as_str(), "click" | "move_mouse" | "scroll") {
+            return Ok(None);
+        }
+        let mode = self.cfg.coord_mode;
+        let args = &call.args;
+        let with = |p: Point| {
+            let mut a = args.clone();
+            a["x"] = serde_json::json!(p.x);
+            a["y"] = serde_json::json!(p.y);
+            Some(a)
+        };
+        if let Some(id) = args.get("element").and_then(element_id) {
+            let list = frame
+                .elements
+                .as_ref()
+                .ok_or("there is no element list for this screen: use x and y".to_string())?;
+            let e = list
+                .get(id)
+                .ok_or_else(|| format!("element {id} is not on the latest screen"))?;
+            return Ok(with(frame.from_screen(e.center(), mode)));
+        }
+        let has_xy = (args.get("x").is_some() && args.get("y").is_some())
+            || args.get("coordinate").is_some();
+        let target = args
+            .get("target")
+            .and_then(serde_json::Value::as_str)
+            .filter(|t| !t.trim().is_empty());
+        let (Some(target), false) = (target, has_xy) else {
+            return Ok(None);
+        };
+        let grounder = self
+            .grounder
+            .as_ref()
+            .ok_or("no grounding model is set up: use x and y or an element".to_string())?;
+        let start = Instant::now();
+        let found = tokio::select! {
+            r = grounder.locate(frame, target) => r,
+            _ = self.control.cancelled() => Err("cancelled".to_string()),
+        };
+        rec.span(Stage::Ground, start, Instant::now(), "");
+        let px = found.map_err(|e| format!("could not find {target:?}: {e}"))?;
+        Ok(with(
+            frame.from_screen(frame.to_screen(px, CoordMode::Pixels), mode),
+        ))
+    }
+
+    /// Whether `text` is something the person wrote in this conversation.
+    fn person_wrote(&self, text: &str) -> bool {
+        let text = text.trim();
+        !text.is_empty()
+            && self.history.iter().any(|m| match m {
+                Message::User { text: t, .. } => t.contains(text),
+                Message::ToolResults { note: Some(n), .. } => n.contains(text),
+                _ => false,
+            })
+    }
+
+    /// Whether typing `text` now would put it in a password field, and the person
+    /// did not give it.
+    async fn types_into_password(&self, text: &str) -> bool {
+        let Some(a11y) = &self.a11y else { return false };
+        if self.person_wrote(text) {
+            return false;
+        }
+        matches!(
+            tokio::time::timeout(FOCUS_TIMEOUT, a11y.focused()).await,
+            Ok(Some(e)) if e.password
+        )
     }
 
     /// Run one tool call and add it to the turn's trace.
@@ -540,7 +690,12 @@ impl Agent {
     }
 
     async fn handle_call(&self, call: &ToolCall, frame: &Frame, rec: &mut Recorder) -> CallOutcome {
-        let action = match Action::from_tool_call(&call.name, &call.args, self.cfg.platform) {
+        let resolved = match self.resolve_target(call, frame, rec).await {
+            Ok(r) => r,
+            Err(e) => return CallOutcome::Continue(ToolResult::error(&call.id, e)),
+        };
+        let args = resolved.as_ref().unwrap_or(&call.args);
+        let action = match Action::from_tool_call(&call.name, args, self.cfg.platform) {
             Ok(a) => a,
             Err(e) => {
                 return CallOutcome::Continue(ToolResult::error(
@@ -583,7 +738,13 @@ impl Agent {
             _ => {}
         }
 
-        match self.policy.assess(&action) {
+        let mut verdict = self.policy.assess(&action);
+        if let (Verdict::Allow, Action::TypeText { text, .. }) = (&verdict, &action) {
+            if self.types_into_password(text).await {
+                verdict = Verdict::Confirm("types into a password field".into());
+            }
+        }
+        match verdict {
             Verdict::Allow => {}
             Verdict::Block(reason) => {
                 return CallOutcome::Continue(ToolResult::error(
@@ -696,6 +857,7 @@ impl Agent {
             coord_mode: self.cfg.coord_mode,
             extent: frame.model_extent(self.cfg.coord_mode),
             language: self.cfg.language.as_deref(),
+            grounder: self.grounder.is_some(),
         })
     }
 
@@ -724,7 +886,8 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{Point, Rect};
+    use crate::a11y::UiElement;
+    use crate::geometry::Rect;
     use crate::testing::*;
     use crate::traits::AllowAll;
     use serde_json::json;
@@ -777,6 +940,146 @@ mod tests {
             platform: Platform::Linux,
             settle_timeout: Duration::from_millis(10),
             ..Default::default()
+        }
+    }
+
+    fn element(name: &str, role: &str, rect: (i32, i32, u32, u32)) -> UiElement {
+        UiElement {
+            id: 0,
+            role: role.into(),
+            name: name.into(),
+            rect: Rect {
+                x: rect.0,
+                y: rect.1,
+                width: rect.2,
+                height: rect.3,
+            },
+            focused: false,
+            password: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn clicks_an_element_by_its_number() {
+        let mut r = rig(
+            vec![
+                vec![
+                    call("1", "click", json!({"element": 2})),
+                    call("2", "click", json!({"element": "[9]"})),
+                ],
+                vec![call("3", "done", json!({"summary": "ok"}))],
+            ],
+            Arc::new(AllowAll),
+            cfg(),
+        );
+        r.agent.set_accessibility(Some(Arc::new(FakeAccessibility {
+            elements: vec![
+                element("Open", "push button", (0, 0, 100, 40)),
+                element("Save", "push button", (1000, 600, 200, 80)),
+            ],
+            focused: None,
+        })));
+        let (_tx, mut rx) = unbounded_channel();
+        r.agent.run_task("save".into(), &mut rx).await;
+
+        // The center of "Save", in screen coordinates.
+        let actions = r.executor.actions();
+        assert_eq!(actions.len(), 1);
+        assert!(
+            matches!(&actions[0], Action::Click { at, .. } if at.rounded() == (1100, 640)),
+            "{actions:?}"
+        );
+        let h = r.agent.history();
+        let Message::User { frame: Some(f), .. } = &h[0] else {
+            panic!()
+        };
+        let list = f
+            .elements
+            .as_ref()
+            .expect("the first frame carries the elements");
+        assert!(list
+            .text
+            .contains("[2] push button \"Save\" at (550,320) 100x40"));
+        let Message::ToolResults { results, .. } = &h[2] else {
+            panic!()
+        };
+        assert!(results[1]
+            .content
+            .contains("element 9 is not on the latest screen"));
+    }
+
+    #[tokio::test]
+    async fn a_grounder_turns_a_description_into_a_click() {
+        let mut r = rig(
+            vec![
+                vec![
+                    call("1", "click", json!({"target": "the Save button"})),
+                    call("2", "click", json!({"target": "ignored", "x": 10, "y": 20})),
+                ],
+                vec![call("3", "done", json!({"summary": "ok"}))],
+            ],
+            Arc::new(AllowAll),
+            cfg(),
+        );
+        let grounder = Arc::new(FakeGrounder::new(Point::new(100.0, 50.0)));
+        r.agent.set_grounder(Some(grounder.clone()));
+        assert!(r
+            .agent
+            .tools
+            .iter()
+            .any(|t| t.parameters["properties"].get("target").is_some()));
+        let (_tx, mut rx) = unbounded_channel();
+        r.agent.run_task("save".into(), &mut rx).await;
+
+        let actions = r.executor.actions();
+        assert!(matches!(&actions[0], Action::Click { at, .. } if at.rounded() == (200, 100)));
+        // Coordinates win over a description.
+        assert!(matches!(&actions[1], Action::Click { at, .. } if at.rounded() == (20, 40)));
+        assert_eq!(*grounder.asked.lock().unwrap(), vec!["the Save button"]);
+        let trace = r.agent.last_trace().unwrap();
+        assert!(trace.spans.iter().any(|s| s.stage == Stage::Ground));
+    }
+
+    #[tokio::test]
+    async fn typing_into_a_password_field_needs_the_persons_ok() {
+        let mut field = element("Password", "password text", (10, 10, 200, 30));
+        field.password = true;
+        field.focused = true;
+        for (instruction, asks) in [("log in", true), ("log in, my password is s3cret!", false)] {
+            let mut r = rig(
+                vec![
+                    vec![call("1", "type_text", json!({"text": "s3cret!"}))],
+                    vec![call("2", "done", json!({"summary": "ok"}))],
+                ],
+                Arc::new(AllowAll),
+                AgentConfig {
+                    confirm_mode: ConfirmMode::Ask,
+                    ..cfg()
+                },
+            );
+            r.agent.set_accessibility(Some(Arc::new(FakeAccessibility {
+                elements: vec![field.clone()],
+                focused: Some(field.clone()),
+            })));
+            let control = r.control.clone();
+            let denier = tokio::spawn(async move {
+                for _ in 0..40 {
+                    if control.decision_pending() {
+                        control.decide(false);
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            let (_tx, mut rx) = unbounded_channel();
+            r.agent.run_task(instruction.into(), &mut rx).await;
+            denier.await.unwrap();
+            let asked =
+                r.ui.events()
+                    .iter()
+                    .any(|e| e.contains("types into a password field"));
+            assert_eq!(asked, asks, "{instruction}");
+            assert_eq!(r.executor.actions().is_empty(), asks, "{instruction}");
         }
     }
 
