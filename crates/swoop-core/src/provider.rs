@@ -56,4 +56,8 @@ pub trait Provider: Send + Sync {
     fn id(&self) -> String;
 
     async fn stream(&self, req: ModelRequest<'_>) -> Result<EventStream, ProviderError>;
+
+    /// Open the connection to the model ahead of a task (DNS, TCP, TLS), so the
+    /// first request does not pay for it. Best effort: never fails, sends no key.
+    async fn warm_up(&self) {}
 }

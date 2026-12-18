@@ -24,6 +24,10 @@ impl Provider for Anthropic {
         format!("anthropic/{}", self.model)
     }
 
+    async fn warm_up(&self) {
+        crate::http::warm_up(&self.http, &self.base_url).await;
+    }
+
     async fn stream(&self, req: ModelRequest<'_>) -> Result<EventStream, ProviderError> {
         let timer = RequestTimer::start(&req);
         let body = request_body(&self.model, &req);
@@ -240,6 +244,7 @@ impl StreamParser {
                         id: p.id,
                         name: p.name,
                         args,
+                        extra: None,
                     }));
                 }
             }
@@ -296,6 +301,7 @@ mod tests {
             id: "t1".into(),
             name: "click".into(),
             args: json!({"x": 1, "y": 2}),
+            extra: None,
         };
         let messages = vec![
             Message::User {
@@ -381,12 +387,14 @@ mod tests {
                 StreamEvent::ToolCall(ToolCall {
                     id: "a".into(),
                     name: "click".into(),
-                    args: json!({"x": 1, "y": 2})
+                    args: json!({"x": 1, "y": 2}),
+                    extra: None,
                 }),
                 StreamEvent::ToolCall(ToolCall {
                     id: "b".into(),
                     name: "done".into(),
-                    args: json!({})
+                    args: json!({}),
+                    extra: None,
                 }),
                 StreamEvent::Finished {
                     stop_reason: Some("tool_use".into())

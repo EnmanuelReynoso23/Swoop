@@ -72,6 +72,8 @@ enum Cmd {
         #[arg(long)]
         mock: bool,
         /// swoop, or naive: a classic loop with the same model, to compare.
+        /// `swoop,naive` runs both, taking turns trial by trial, and writes one
+        /// file for each (`-o r.json` gives r-swoop.json and r-naive.json).
         #[arg(long)]
         harness: Option<String>,
         /// Pointer speed in px/s (0 = jump). Defaults to your setting.
@@ -84,6 +86,10 @@ enum Cmd {
         traces: Option<PathBuf>,
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        /// Pause between trials in ms, to stay under a provider's rate limit
+        /// (free tiers allow a few requests a minute).
+        #[arg(long, default_value_t = 0)]
+        pause_ms: u64,
         #[arg(long, short)]
         out: Option<PathBuf>,
     },
@@ -182,12 +188,32 @@ fn run(cli: Cli) -> Result<(), String> {
             timeout_s,
             traces,
             seed,
+            pause_ms,
             out,
         } => {
-            let s = settings(&harness, mouse_speed)?;
-            let r = see_click::run(
+            // "swoop,naive": both loops, taking turns trial by trial.
+            let harnesses: Vec<String> = harness
+                .as_deref()
+                .unwrap_or("")
+                .split(',')
+                .map(|h| h.trim().to_string())
+                .filter(|h| !h.is_empty())
+                .collect();
+            for h in &harnesses {
+                if !matches!(h.as_str(), "swoop" | "naive") {
+                    return Err(format!("unknown harness {h:?} (swoop or naive)"));
+                }
+            }
+            let s = settings(&None, mouse_speed)?;
+            let harnesses = if harnesses.is_empty() {
+                vec![s.harness.clone()]
+            } else {
+                harnesses
+            };
+            let results = see_click::run(
                 &root,
                 s,
+                &harnesses,
                 &see_click::Options {
                     trials,
                     warmup,
@@ -196,10 +222,26 @@ fn run(cli: Cli) -> Result<(), String> {
                     timeout: Duration::from_secs(timeout_s),
                     traces,
                     seed,
+                    pause: Duration::from_millis(pause_ms),
                 },
             )?;
-            eprint!("{}", report::see_click_table(&[&r]));
-            save_or_print(&out, &r)
+            eprint!(
+                "{}",
+                report::see_click_table(&results.iter().collect::<Vec<_>>())
+            );
+            if results.len() == 1 {
+                return save_or_print(&out, &results[0]);
+            }
+            for r in &results {
+                // One file per loop: results.json -> results-swoop.json, ...
+                let out = out.as_ref().map(|p| {
+                    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+                    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy()));
+                    p.with_file_name(format!("{stem}-{}{}", r.harness, ext.unwrap_or_default()))
+                });
+                save_or_print(&out, r)?;
+            }
+            Ok(())
         }
         Cmd::Tasks {
             filter,

@@ -62,6 +62,18 @@ pub struct RequestStats {
     /// Screenshots included in this request and their JPEG size.
     pub images: u32,
     pub image_bytes: u64,
+    /// Attempts the provider refused as busy (429, 5xx) before this one, and the
+    /// time they and the waits between them took (included in `headers`).
+    pub retries: u32,
+    pub retry_wait: Duration,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// Prices in US dollars per million tokens.
@@ -186,6 +198,12 @@ pub struct TurnTrace {
     pub body_bytes: u64,
     pub images: u32,
     pub image_bytes: u64,
+    /// Requests the provider refused as busy before one went through, and the time
+    /// lost to them (part of `headers_ms`).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub retries: u32,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub retry_wait_ms: f64,
     /// Request start → first text or tool-call event (time to first token).
     pub ttft_ms: Option<f64>,
     /// Request start → first complete tool call.
@@ -286,6 +304,16 @@ impl TaskTrace {
             }
         }
         let _ = write!(s, " · Swoop {}", secs(self.overhead_ms()));
+        let retries: u32 = self.turns.iter().map(|t| t.retries).sum();
+        if retries > 0 {
+            let wait: f64 = self.turns.iter().map(|t| t.retry_wait_ms).sum();
+            let _ = write!(
+                s,
+                " · provider busy: {retries} retr{} ({} of the model time)",
+                if retries == 1 { "y" } else { "ies" },
+                secs(wait)
+            );
+        }
         if self.usage.total() > 0 {
             let _ = write!(s, " · {} tokens", tokens(self.usage.total()));
         }

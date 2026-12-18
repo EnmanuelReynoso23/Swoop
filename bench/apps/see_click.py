@@ -8,6 +8,7 @@ Commands:
   show SEED            place a red button at a random spot (from SEED) now
   show_after MS SEED   the same, MS milliseconds from now
   hide                 hide the button
+  warp X Y             move the pointer to X Y (where every trial starts)
   entry                show an empty text field
   text?                print the field's text
   quit
@@ -16,6 +17,7 @@ Events (T = time.time() when it happened, X Y = screen coordinates):
   ready W H
   shown T X Y          the button's center
   hidden
+  warped X Y
   click T X Y          a press on the button
   miss T X Y           a press anywhere else
   entry X Y            the field's center
@@ -99,6 +101,11 @@ def handle(cmd: str) -> bool:
         entry.place_forget()
         root.update()
         emit("hidden")
+    elif name == "warp":
+        x, y = int(parts[1]), int(parts[2])
+        root.event_generate("<Motion>", warp=True, x=x - root.winfo_rootx(), y=y - root.winfo_rooty())
+        root.update()
+        emit(f"warped {x} {y}")
     elif name == "entry":
         entry.delete(0, "end")
         ex, ey = W // 2 - 300, H // 2 - 30

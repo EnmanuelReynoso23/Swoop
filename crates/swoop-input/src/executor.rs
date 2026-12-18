@@ -21,6 +21,8 @@ pub const DEFAULT_REPEAT_KEY_GAP_MS: u32 = 0;
 pub struct InputConfig {
     /// Pointer speed in pixels per second. 0 = jump instantly.
     pub mouse_speed: f64,
+    /// The longest one pointer move may take (0 = jump instantly).
+    pub max_glide: Duration,
     /// Delay between typed characters. 0 = type as fast as the OS accepts.
     pub typing_delay: Duration,
     /// If the real pointer drifts this far from where Swoop put it, the person
@@ -35,6 +37,7 @@ impl Default for InputConfig {
     fn default() -> Self {
         Self {
             mouse_speed: 4000.0,
+            max_glide: Duration::from_millis(crate::DEFAULT_MAX_GLIDE_MS),
             typing_delay: Duration::ZERO,
             takeover_px: 24,
             repeat_key_gap_ms: DEFAULT_REPEAT_KEY_GAP_MS,
@@ -200,13 +203,15 @@ impl Worker<'_> {
                     .button(Button::Left, Direction::Press)
                     .map_err(err)?;
                 thread::sleep(Duration::from_millis(60));
-                // Drag a bit slower so apps register the motion.
-                let saved = self.cfg.mouse_speed;
-                if saved <= 0.0 || saved > 1500.0 {
+                // Drag a bit slower, and longer than a plain move may take, so
+                // apps register the motion.
+                let saved = (self.cfg.mouse_speed, self.cfg.max_glide);
+                if saved.0 <= 0.0 || saved.0 > 1500.0 {
                     self.cfg.mouse_speed = 1500.0;
                 }
+                self.cfg.max_glide = saved.1.max(Duration::from_millis(800));
                 let moved = self.glide(to.rounded());
-                self.cfg.mouse_speed = saved;
+                (self.cfg.mouse_speed, self.cfg.max_glide) = saved;
                 thread::sleep(Duration::from_millis(60));
                 self.enigo
                     .button(Button::Left, Direction::Release)
@@ -283,7 +288,7 @@ impl Worker<'_> {
 
     fn glide_inner(&mut self, to: (i32, i32)) -> Result<(), String> {
         let from = self.enigo.location().unwrap_or(to);
-        let (points, dt) = glide_path(from, to, self.cfg.mouse_speed);
+        let (points, dt) = glide_path(from, to, self.cfg.mouse_speed, self.cfg.max_glide);
         let mut expected = from;
         for (i, p) in points.iter().enumerate() {
             if i > 0 {

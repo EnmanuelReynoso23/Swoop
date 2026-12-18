@@ -52,13 +52,19 @@ when the model costs (almost) nothing.
 
 ```bash
 bench/run.sh micro -o bench/results/micro.json
-bench/run.sh see-click --mock -o bench/results/see-click-mock-swoop-cold.json
-bench/run.sh see-click --mock --harness naive -o bench/results/see-click-mock-naive-cold.json
-bench/run.sh see-click --mock --mode reaction -o bench/results/see-click-mock-swoop-reaction.json
+bench/run.sh see-click --mock --harness swoop,naive -o bench/results/see-click-mock-cold.json
+bench/run.sh see-click --mock --harness swoop,naive --mode reaction -o bench/results/see-click-mock-reaction.json
 bench/run.sh tasks --self-test          # check every task's set-up and checker, no model
 bench/typing_apps.sh                    # typing is exact in GTK, xterm and Chromium
 target/release/swoop-bench report bench/results/*.json > results.md
 ```
+
+`--harness swoop,naive` runs both loops **taking turns**: trial 1 with Swoop, trial 1
+with the naive loop (same button position), trial 2 with Swoop, and so on. A real
+provider's speed drifts over minutes, so running one loop after the other would
+compare two different afternoons, not two loops. Each loop gets its own file
+(`see-click-mock-cold-swoop.json`, `…-naive.json`). Every trial starts with the pointer
+in the middle of the screen.
 
 `bench/run.sh` builds `swoop-bench` in release mode and runs it on a virtual display
 (Xvfb + Openbox, 1920×1080), so nothing touches your session. Use `SCREEN=2560x1440` for
@@ -71,11 +77,16 @@ app is missing are skipped.
 
 ```bash
 swoop key gemini                                   # once, stored in the keychain
-SWOOP_PROVIDER=gemini bench/run.sh see-click --trials 30
-SWOOP_PROVIDER=gemini bench/run.sh see-click --trials 30 --harness naive
-SWOOP_PROVIDER=gemini bench/run.sh see-click --trials 30 --mode reaction
-SWOOP_PROVIDER=gemini bench/run.sh tasks --traces bench/traces
+export SWOOP_PROVIDER=gemini SWOOP_MODEL=gemini-3.1-flash-lite
+bench/run.sh see-click --harness swoop,naive --trials 20 --pause-ms 6000
+bench/run.sh see-click --harness swoop,naive --trials 20 --pause-ms 10000 --mode reaction
+bench/run.sh tasks --traces bench/traces
 ```
+
+`--pause-ms` waits between trials, so a free-tier key stays under its requests-per-minute
+quota. `SWOOP_REASONING_EFFORT=minimal|low|medium|high` sets how long a Gemini 3 model
+thinks (see [below](#with-a-real-model-gemini)). A trial the provider never answers
+is stopped after `--timeout-s` (120 s by default) and counted as failed.
 
 Set `price_input_per_mtok` and `price_output_per_mtok` in the config to get the cost of
 each task.
@@ -88,8 +99,8 @@ than 25 % (+15 ms) over `bench/baseline.json`, and puts the tables in the job su
 
 - The virtual display is a flat, synthetic desktop. PNG compresses it unusually well,
   and real desktops make larger frames.
-- The pointer glide is included in see → click, at the default 4000 px/s (about
-  150 ms on a 1080p screen). It is reported separately, and `--mouse-speed 0` removes it.
+- The pointer glide is included in see → click: 4000 px/s, never longer than 150 ms
+  (`max_glide_ms`). It is reported separately, and `--mouse-speed 0` removes it.
 - Numbers depend on the machine. Every result file records the CPU, the core count,
   the session type and the screen size (nothing that identifies a person).
 
@@ -143,6 +154,75 @@ galculator ignores a digit pressed again right after itself. For such apps,
 `repeat_key_gap_ms` (pause before pressing the same key twice in a row) and
 `typing_delay_ms` (pause after every character) slow typing down.
 
+### Pointer glide
+
+The pointer glides to its target so you can follow it, at 4000 px/s. Across a 1080p
+screen that took up to 550 ms, and the duration was capped only at 800 ms.
+
+**After:** a glide never takes longer than 150 ms (`max_glide_ms`, 0–800 in Settings;
+0 jumps straight there), and Swoop's halo on the overlay follows the same rule. Short
+moves are unchanged. Drags still move slowly, because some apps miss a fast drag.
+
+| Measure (see → click, simulated model, Xeon 2.10 GHz, 30 trials) | Before | After |
+|---|---:|---:|
+| see → click p50 | 265 ms | **254 ms** |
+| see → click p95 | 420 ms | **276 ms** |
+| pointer glide p50 | 150 ms | 146 ms |
+
+The typical trial barely changes; the slow tail (a button on the far side of the
+screen) loses about 150 ms.
+
+### Retries, thought signatures and a stop while waiting
+
+Found by measuring with a real model:
+
+- **A busy provider is retried.** Gemini's free tier often answers "503 high demand"
+  or "429 quota". Swoop now retries 429, 500, 502, 503, 504 and 529 up to twice, waiting
+  what the provider asks for (`Retry-After`, or Google's `retryDelay`) up to 10 s, else
+  0.5 s and then 1.5 s. The trace records each retry and how long it waited, and the
+  summary line says so: `provider busy: 1 retry (2.1 s of the model time)`.
+- **Gemini 3's thought signatures go back with their calls.** The model's reasoning
+  state travels with each tool call (`extra_content`) and is now returned unchanged in
+  the next request, as Google asks.
+- **Stopping while the model has not answered yet** is counted as model time. Before,
+  it showed up as 84 s of "Swoop's own time".
+
+## With a real model: Gemini
+
+Measured on Gemini's free tier, through its OpenAI-compatible endpoint, with both loops
+taking turns trial by trial (20 trials each, 6 s apart to stay under the quota).
+
+| Gemini 3.1 Flash-Lite, cold | Swoop | Naive | |
+|---|---:|---:|---|
+| see → click p50 | **900 ms** | 974 ms | 1.1× |
+| whole task p50 | **2.35 s** | 3.43 s | 1.5× |
+| model's first answer p50 | 766 ms | 791 ms | |
+| Swoop's own time p50 | 55 ms | 79 ms | |
+| input tokens per task | 6.9k | 6.9k | |
+
+**Goal met:** cold see → click under 1.5 s (900 ms). **Not met:** 10× faster than the
+naive loop. Here is why, measured:
+
+- **The first click needs exactly one model answer, in both loops.** That answer is
+  about 85 % of see → click (766 of 900 ms). Swoop's loop makes everything around it
+  faster (its own time, settling, the next turns), but it cannot make the model answer
+  sooner.
+- **Gemini's OpenAI-compatible endpoint sends the whole answer at once**: the response
+  headers arrive only when the answer is ready. Running a tool call while its
+  arguments stream in, Swoop's biggest advantage, has nothing to work with.
+- **The whole task** takes two turns in both loops: the model clicks, looks, and then
+  says it is done. Swoop waits about 220 ms for the screen to settle where the naive
+  loop sleeps 1 s.
+- **The free tier queues requests.** Most answers take 0.5–2.5 s, but some take
+  12–90 s, whichever loop sent them. That is why the p95 is meaningless here and why
+  the loops must take turns.
+
+So the remaining speed is in the model's answer. Next: fewer image tokens (Gemini 3's
+`media_resolution`), Gemini's native streaming endpoint, a connection that is already
+open when you press Enter (done: Swoop now connects when it starts, when the provider
+changes and when the command bar opens; a new TLS connection to Google costs 30–240 ms
+from this container), and a small local model that only finds where to click.
+
 ## Results
 
 These were measured in a 4-core cloud container (Intel Xeon, no GPU), on Xvfb at
@@ -170,18 +250,22 @@ _Intel(R) Xeon(R) Processor @ 2.10GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0
 
 ### See → click
 
-_Intel(R) Xeon(R) Processor @ 2.30GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0_
+_Intel(R) Xeon(R) Processor @ 2.10GHz · 4 cores · x11 1920x1080 · Swoop 0.1.0_
 
 | Model | Harness | Mode | OK | see→click p50 | p95 | Swoop's own p50 | waiting for the model p50 | settle p50 | pointer p50 | turns | image KB |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| custom/mock | naive | cold | 30/30 | **379 ms** | 537 ms | 108 ms | 301 ms | 1.00 s | 143 ms | 2.0 | 52 |
-| custom/mock | naive | reaction | 30/30 | **1.05 s** | 1.45 s | 160 ms | 384 ms | 2.00 s | 141 ms | 3.0 | 86 |
-| custom/mock | swoop | cold | 30/30 | **250 ms** | 406 ms | 69 ms | 49 ms | – | 142 ms | 1.0 | 32 |
-| custom/mock | swoop | reaction | 30/30 | **384 ms** | 537 ms | 69 ms | 146 ms | 366 ms | 143 ms | 3.0 | 153 |
+| gemini/gemini-3.1-flash-lite | naive | cold | 20/20 | **974 ms** | 12.01 s | 79 ms | 2.27 s | 1.00 s | 104 ms | 2.0 | 52 |
+| gemini/gemini-3.1-flash-lite | swoop | cold | 20/20 | **900 ms** | 2.88 s | 55 ms | 1.97 s | 222 ms | 97 ms | 2.0 | 95 |
+| custom/mock | naive | cold | 30/30 | **362 ms** | 403 ms | 97 ms | 290 ms | 1.00 s | 123 ms | 2.0 | 52 |
+| custom/mock | swoop | cold | 30/30 | **239 ms** | 274 ms | 55 ms | 62 ms | – | 124 ms | 1.0 | 32 |
+| custom/mock | naive | reaction | 30/30 | **976 ms** | 1.30 s | 141 ms | 395 ms | 2.00 s | 124 ms | 3.0 | 86 |
+| custom/mock | swoop | reaction | 30/30 | **411 ms** | 633 ms | 56 ms | 190 ms | 440 ms | 124 ms | 3.0 | 151 |
 
-**custom/mock, cold:** see→click is **1.5× faster** with Swoop's loop than the naive one (250 ms vs 379 ms); the whole task 5.9× (262 ms vs 1.55 s).
+**gemini/gemini-3.1-flash-lite, cold:** see→click is **1.1× faster** with Swoop's loop than the naive one (900 ms vs 974 ms); the whole task 1.5× (2.35 s vs 3.43 s).
 
-**custom/mock, reaction:** see→click is **2.7× faster** with Swoop's loop than the naive one (384 ms vs 1.05 s); the whole task 3.1× (908 ms vs 2.79 s).
+**custom/mock, cold:** see→click is **1.5× faster** with Swoop's loop than the naive one (239 ms vs 362 ms); the whole task 6.1× (252 ms vs 1.55 s).
+
+**custom/mock, reaction:** see→click is **2.4× faster** with Swoop's loop than the naive one (411 ms vs 976 ms); the whole task 2.8× (1000 ms vs 2.80 s).
 
 ### SwoopBench-Linux (self-test): scripted, swoop harness
 
@@ -214,19 +298,19 @@ _Intel(R) Xeon(R) Processor @ 2.30GHz · 4 cores · x11 · Swoop 0.1.0_
 
 ### Reading these numbers
 
-- **The simulated model is almost free** (about 50 ms), so these numbers are Swoop's
+- **The simulated model is almost free** (about 60 ms), so these numbers are Swoop's
   floor. The cold see → click gap between the loops is small (1.5×) because the naive
-  loop's main cost, waiting for the whole reply, is tiny here. The whole task is 5.9×
+  loop's main cost, waiting for the whole reply, is tiny here. The whole task is 6.1×
   faster, mostly because Swoop runs `click` and `done` in one turn and waits about
-  150 ms for the screen instead of a fixed second. With a real model, whose replies
-  take seconds, the gap will grow; those runs come next, with Gemini.
-- **Where the time goes** (cold, 250 ms in all): about 142 ms is the visible
-  pointer glide, 69 ms is Swoop itself (capture 10 ms, JPEG encoding 27 ms, the loop
-  and the click), and about 49 ms is the simulated model.
-- **What gets faster next** (phase 3 of the plan), each with before-and-after numbers
-  in [Speed-ups](#speed-ups-before-and-after):
-  - **encoding**: 27 ms aims for ≤ 8 ms, and grabbing the screen through shared
-    memory for ≤ 5 ms.
-  - **reaction**: 366 ms goes to settling between looks. Waking on the screen's damage
+  150 ms for the screen instead of a fixed second. With Gemini, see
+  [above](#with-a-real-model-gemini).
+- **Where the time goes** (cold, 239 ms in all): about 124 ms is the visible
+  pointer glide, 55 ms is Swoop itself (capturing, JPEG encoding, the loop and the
+  click), and about 60 ms is the simulated model.
+- **What gets faster next**, each with before-and-after numbers in
+  [Speed-ups](#speed-ups-before-and-after):
+  - **encoding**: 33 ms aims for ≤ 8 ms, and grabbing the screen through shared
+    memory (12 ms) for ≤ 5 ms.
+  - **reaction**: 440 ms goes to settling between looks. Waking on the screen's damage
     events instead of comparing frames should cut most of it.
-  - **the pointer glide**: capping its duration.
+  - **the model's answer**: fewer image tokens and Gemini's native streaming endpoint.

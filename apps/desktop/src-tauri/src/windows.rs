@@ -124,6 +124,10 @@ pub fn show_hud(app: &AppHandle) {
         let _ = hud.set_focus();
         let _ = app.emit_to("hud", "swoop:hud-shown", ());
     }
+    // A task is likely in a few seconds: connect to the model meanwhile.
+    if let Some(h) = app.state::<AppState>().handle() {
+        h.warm_up();
+    }
 }
 
 pub fn hide_hud(app: &AppHandle) {

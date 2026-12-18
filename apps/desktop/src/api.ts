@@ -20,6 +20,7 @@ export type Status =
 export interface Settings {
   provider: string;
   model: string | null;
+  reasoning_effort: string;
   base_url: string | null;
   coord_mode: string | null;
   max_tokens: number;
@@ -33,6 +34,7 @@ export interface Settings {
   settle_threshold: number;
   monitor: number | null;
   mouse_speed: number;
+  max_glide_ms: number;
   typing_delay_ms: number;
   repeat_key_gap_ms: number;
   safety: "standard" | "strict" | string;

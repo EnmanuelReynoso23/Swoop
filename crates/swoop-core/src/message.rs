@@ -9,6 +9,9 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub args: Value,
+    /// Provider data that came with the call and must go back with it, as is
+    /// (Gemini's `extra_content` with its thought signature, for one).
+    pub extra: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

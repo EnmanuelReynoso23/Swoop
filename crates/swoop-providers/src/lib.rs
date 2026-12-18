@@ -31,6 +31,11 @@ pub struct ProviderSpec {
     pub base_url: Option<String>,
     pub api_key: Option<String>,
     pub coord_mode: Option<CoordMode>,
+    /// How hard a reasoning model thinks before answering ("minimal", "low",
+    /// "medium", "high"); `None` leaves the model's default. Sent as
+    /// `reasoning_effort` to OpenAI-compatible APIs (Gemini maps it to its
+    /// thinking level).
+    pub reasoning_effort: Option<String>,
 }
 
 pub struct ResolvedProvider {
@@ -136,6 +141,12 @@ pub fn build(spec: &ProviderSpec) -> Result<ResolvedProvider, ProviderError> {
                 max_tokens_field: p.max_tokens_field,
                 extra_headers,
                 stream_usage: p.stream_usage,
+                reasoning_effort: spec
+                    .reasoning_effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_string),
             })
         }
     };
@@ -150,6 +161,42 @@ pub fn build(spec: &ProviderSpec) -> Result<ResolvedProvider, ProviderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn warm_up_connects_to_the_model_host_without_sending_the_key() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        for preset in ["gemini", "anthropic"] {
+            let r = build(&ProviderSpec {
+                preset: preset.into(),
+                base_url: Some(format!("http://{addr}/v1beta")),
+                api_key: Some("not-a-real-key-123".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let warming = tokio::spawn(async move { r.provider.warm_up().await });
+            let (mut sock, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                    .await
+                    .expect("warm-up never connected")
+                    .unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(n > 0, "connection closed early");
+                got.extend_from_slice(&buf[..n]);
+            }
+            let head = String::from_utf8_lossy(&got);
+            assert!(head.starts_with("HEAD /v1beta "), "{preset}: {head}");
+            assert!(!head.contains("not-a-real-key"), "{preset} sent the key");
+            sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            warming.await.unwrap();
+        }
+    }
 
     #[test]
     fn builds_local_providers_without_keys() {

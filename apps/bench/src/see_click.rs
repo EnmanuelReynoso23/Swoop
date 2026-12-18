@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use swoop_core::TaskTrace;
 use swoop_runtime::{Mode as RunMode, Runtime, Settings};
 
-use crate::common::{now_unix, wait_task, BenchUi, Host, Mock, Stats, TargetApp};
+use std::sync::mpsc::Receiver;
+
+use crate::common::{now_unix, wait_task, BenchUi, Host, Mock, Report, Stats, TargetApp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +71,12 @@ pub struct Trial {
     pub output_tokens: u64,
     pub cached_tokens: u64,
     pub image_bytes: u64,
+    /// Requests the provider refused as busy (429, 5xx) and Swoop retried, and
+    /// the time they cost (counted in the model stages).
+    #[serde(default)]
+    pub retries: u32,
+    #[serde(default)]
+    pub retry_wait_ms: f64,
     pub stages: BTreeMap<String, f64>,
 }
 
@@ -110,6 +118,8 @@ pub struct Options {
     pub timeout: Duration,
     pub traces: Option<PathBuf>,
     pub seed: u64,
+    /// Pause between trials, to stay under a provider's requests-per-minute limit.
+    pub pause: Duration,
 }
 
 fn trial_of(
@@ -143,6 +153,8 @@ fn trial_of(
         output_tokens: trace.usage.output_tokens,
         cached_tokens: trace.usage.cache_read_tokens,
         image_bytes: trace.turns.iter().map(|t| t.image_bytes).sum(),
+        retries: trace.turns.iter().map(|t| t.retries).sum(),
+        retry_wait_ms: trace.turns.iter().map(|t| t.retry_wait_ms).sum(),
         stages,
     }
 }
@@ -187,7 +199,15 @@ pub fn summarize(trials: &[Trial]) -> Summary {
     }
 }
 
-pub fn run(root: &Path, mut settings: Settings, opts: &Options) -> Result<SeeClickResult, String> {
+/// Run the trials. With several harnesses, one runtime per harness takes turns,
+/// trial by trial and with the same button positions, so a provider whose speed
+/// drifts over time (a busy free tier) treats them alike. One result per harness.
+pub fn run(
+    root: &Path,
+    mut settings: Settings,
+    harnesses: &[String],
+    opts: &Options,
+) -> Result<Vec<SeeClickResult>, String> {
     let scenario = match opts.mode {
         Mode::Cold => "see_click",
         Mode::Reaction => "reaction",
@@ -205,109 +225,161 @@ pub fn run(root: &Path, mut settings: Settings, opts: &Options) -> Result<SeeCli
     settings.traces = false;
 
     let mut app = TargetApp::start(root)?;
-    let (ui, rx) = BenchUi::new();
-    let rt = Runtime::start(&settings, ui, RunMode::Live)?;
-    for w in &rt.warnings {
-        eprintln!("note: {w}");
+    let mut loops = Vec::new();
+    for h in harnesses {
+        let mut s = settings.clone();
+        s.harness = h.clone();
+        let (ui, rx) = BenchUi::new();
+        let rt = Runtime::start(&s, ui, RunMode::Live)?;
+        for w in &rt.warnings {
+            eprintln!("note: {w}");
+        }
+        let name = s.harness().name().to_string();
+        loops.push((rt, rx, name, Vec::<Trial>::new()));
     }
-    let harness = settings.harness().name().to_string();
     eprintln!(
-        "see-click ({:?}): {} with the {harness} harness, {} trials",
-        opts.mode, rt.model_id, opts.trials
+        "see-click ({:?}): {} with the {} harness{}, {} trials{}",
+        opts.mode,
+        loops[0].0.model_id,
+        loops
+            .iter()
+            .map(|l| l.2.as_str())
+            .collect::<Vec<_>>()
+            .join(" and "),
+        if loops.len() > 1 { "es" } else { "" },
+        opts.trials,
+        if loops.len() > 1 {
+            " each, taking turns"
+        } else {
+            ""
+        },
     );
 
-    let mut trials = Vec::new();
-    for i in 0..(opts.warmup + opts.trials) {
+    let rounds = opts.warmup + opts.trials;
+    for i in 0..rounds {
         let warm = i < opts.warmup;
         let seed = opts.seed + i as u64;
-        rt.handle.new_conversation();
-        app.send("hide")?;
-        app.expect("hidden", Duration::from_secs(5))?;
-        let mut shown_at = None;
-        if opts.mode == Mode::Cold {
-            app.send(&format!("show {seed}"))?;
-            shown_at = Some(app.expect("shown", Duration::from_secs(5))?.f64(0));
-        }
-        // Let the screen show the new state before starting.
-        std::thread::sleep(Duration::from_millis(300));
-        app.drain();
-        let t0 = now_unix();
-        rt.handle.submit(opts.mode.instruction());
-
-        let mut scheduled = false;
-        let mut send_err = None;
-        let result = wait_task(&rx, opts.timeout, |_, name| {
-            // Reaction: once Swoop is watching (its first wait), show the button
-            // after a short random delay.
-            if opts.mode == Mode::Reaction && !scheduled && name.starts_with("wait") {
-                scheduled = true;
-                let delay = 100 + (seed * 7919) % 600;
-                if let Err(e) = app.send(&format!("show_after {delay} {seed}")) {
-                    send_err = Some(e);
-                }
+        for (k, (rt, rx, name, trials)) in loops.iter_mut().enumerate() {
+            let (trial, trace) = one_trial(&mut app, rt, rx, opts, i, seed)?;
+            let tag = if harnesses.len() > 1 {
+                format!("{name} ")
+            } else {
+                String::new()
+            };
+            eprintln!(
+                "  {tag}{}{:>2}: {} {} · {}",
+                if warm { "warm-up " } else { "trial " },
+                i,
+                if trial.ok { "✓" } else { "✗" },
+                trial
+                    .see_click_ms
+                    .map(|v| format!("see→click {v:.0} ms"))
+                    .unwrap_or_else(|| format!("no click ({})", trial.outcome)),
+                trace.summary_line()
+            );
+            if let Some(dir) = &opts.traces {
+                swoop_runtime::save_trace(dir, &trace)?;
             }
-        });
-        if let Some(e) = send_err {
-            return Err(e);
-        }
-        let (outcome, trace) = match result {
-            Ok(r) => r,
-            Err(e) => {
-                rt.handle.stop();
-                return Err(format!("trial {i}: {e}"));
+            if !warm {
+                trials.push(Trial {
+                    i: i - opts.warmup,
+                    ..trial
+                });
             }
-        };
-        std::thread::sleep(Duration::from_millis(50));
-        let events = app.drain();
-        if opts.mode == Mode::Reaction {
-            shown_at = events.iter().find(|e| e.kind == "shown").map(|e| e.f64(0));
-        }
-        let click = events.iter().find(|e| e.kind == "click").map(|e| e.f64(0));
-        let misses = events.iter().filter(|e| e.kind == "miss").count();
-        let reference = match opts.mode {
-            Mode::Cold => Some(t0),
-            Mode::Reaction => shown_at,
-        };
-        let see_click_ms = match (click, reference) {
-            (Some(c), Some(r)) => Some((c - r) * 1000.0),
-            _ => None,
-        };
-        let trial = trial_of(i, &trace, outcome, see_click_ms, misses);
-        eprintln!(
-            "  {}{:>2}: {} {} · {}",
-            if warm { "warm-up " } else { "trial " },
-            i,
-            if trial.ok { "✓" } else { "✗" },
-            trial
-                .see_click_ms
-                .map(|v| format!("see→click {v:.0} ms"))
-                .unwrap_or_else(|| format!("no click ({})", trial.outcome)),
-            trace.summary_line()
-        );
-        if let Some(dir) = &opts.traces {
-            swoop_runtime::save_trace(dir, &trace)?;
-        }
-        if !warm {
-            trials.push(Trial {
-                i: i - opts.warmup,
-                ..trial
-            });
+            let last = i + 1 == rounds && k + 1 == harnesses.len();
+            if !opts.pause.is_zero() && !last {
+                std::thread::sleep(opts.pause);
+            }
         }
     }
-    let summary = summarize(&trials);
     let screen = Some(app.size);
-    Ok(SeeClickResult {
-        kind: "see_click".into(),
-        version: 1,
-        unix_time: now_unix(),
-        host: Host::detect(screen),
-        model: rt.model_id.clone(),
-        harness,
-        mode: opts.mode,
-        mouse_speed: settings.mouse_speed,
-        trials,
-        summary,
-    })
+    Ok(loops
+        .into_iter()
+        .map(|(rt, _, harness, trials)| SeeClickResult {
+            kind: "see_click".into(),
+            version: 1,
+            unix_time: now_unix(),
+            host: Host::detect(screen),
+            model: rt.model_id.clone(),
+            harness,
+            mode: opts.mode,
+            mouse_speed: settings.mouse_speed,
+            summary: summarize(&trials),
+            trials,
+        })
+        .collect())
+}
+
+/// One trial: show the button (or wait to), give the instruction, time the click.
+fn one_trial(
+    app: &mut TargetApp,
+    rt: &Runtime,
+    rx: &Receiver<Report>,
+    opts: &Options,
+    i: usize,
+    seed: u64,
+) -> Result<(Trial, TaskTrace), String> {
+    rt.handle.new_conversation();
+    app.send("hide")?;
+    app.expect("hidden", Duration::from_secs(5))?;
+    // Every trial starts with the pointer in the middle of the screen, so each
+    // loop glides the same distance to the same button.
+    app.send(&format!("warp {} {}", app.size.0 / 2, app.size.1 / 2))?;
+    app.expect("warped", Duration::from_secs(5))?;
+    let mut shown_at = None;
+    if opts.mode == Mode::Cold {
+        app.send(&format!("show {seed}"))?;
+        shown_at = Some(app.expect("shown", Duration::from_secs(5))?.f64(0));
+    }
+    // Let the screen show the new state before starting.
+    std::thread::sleep(Duration::from_millis(300));
+    app.drain();
+    let t0 = now_unix();
+    rt.handle.submit(opts.mode.instruction());
+
+    let mut scheduled = false;
+    let mut send_err = None;
+    let result = wait_task(rx, opts.timeout, |_, name| {
+        // Reaction: once Swoop is watching (its first wait), show the button
+        // after a short random delay.
+        if opts.mode == Mode::Reaction && !scheduled && name.starts_with("wait") {
+            scheduled = true;
+            let delay = 100 + (seed * 7919) % 600;
+            if let Err(e) = app.send(&format!("show_after {delay} {seed}")) {
+                send_err = Some(e);
+            }
+        }
+    });
+    if let Some(e) = send_err {
+        return Err(e);
+    }
+    let (outcome, trace) = match result {
+        Ok(r) => r,
+        Err(e) => {
+            // Stop it and count the trial as failed; a slow or stuck model
+            // should not throw away the other trials.
+            rt.handle.stop();
+            let (_, trace) = wait_task(rx, Duration::from_secs(20), |_, _| {})
+                .map_err(|_| format!("trial {i}: {e}, and it did not stop"))?;
+            ("timeout".to_string(), trace)
+        }
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    let events = app.drain();
+    if opts.mode == Mode::Reaction {
+        shown_at = events.iter().find(|e| e.kind == "shown").map(|e| e.f64(0));
+    }
+    let click = events.iter().find(|e| e.kind == "click").map(|e| e.f64(0));
+    let misses = events.iter().filter(|e| e.kind == "miss").count();
+    let reference = match opts.mode {
+        Mode::Cold => Some(t0),
+        Mode::Reaction => shown_at,
+    };
+    let see_click_ms = match (click, reference) {
+        (Some(c), Some(r)) => Some((c - r) * 1000.0),
+        _ => None,
+    };
+    Ok((trial_of(i, &trace, outcome, see_click_ms, misses), trace))
 }
 
 #[cfg(test)]
@@ -330,6 +402,8 @@ mod tests {
             output_tokens: 20,
             cached_tokens: 0,
             image_bytes: 2048,
+            retries: 0,
+            retry_wait_ms: 0.0,
             stages: [("model".to_string(), model)].into_iter().collect(),
         }
     }

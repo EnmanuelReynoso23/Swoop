@@ -296,7 +296,16 @@ impl Ui for BenchUi {
     fn confirm_requested(&self, _request: &ConfirmRequest) {}
     fn confirm_resolved(&self, _approved: bool) {}
     fn task_finished(&self, outcome: &TaskOutcome) {
-        self.send(Report::Finished(outcome.kind().to_string()));
+        // Keep why a task failed (a provider's error, say): it is what explains
+        // a failed trial. Errors never carry the instruction or typed text.
+        let kind = match outcome {
+            TaskOutcome::Failed(why) => {
+                let why: String = why.chars().take(200).collect();
+                format!("{}: {why}", outcome.kind())
+            }
+            _ => outcome.kind().to_string(),
+        };
+        self.send(Report::Finished(kind));
     }
     fn trace(&self, trace: &TaskTrace) {
         self.send(Report::Trace(Box::new(trace.clone())));

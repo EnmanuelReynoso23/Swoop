@@ -25,6 +25,9 @@ pub enum ScriptStep {
     Fail(String),
     /// Any other stream event (usage, request stats).
     Event(StreamEvent),
+    /// As a turn's first step: the provider takes this long to answer at all
+    /// (a busy server), before any stream exists.
+    BeforeHeaders(Duration),
 }
 
 pub fn call(id: &str, name: &str, args: Value) -> ScriptStep {
@@ -32,6 +35,7 @@ pub fn call(id: &str, name: &str, args: Value) -> ScriptStep {
         id: id.into(),
         name: name.into(),
         args,
+        extra: None,
     })
 }
 
@@ -91,10 +95,16 @@ impl Provider for ScriptedProvider {
                 id: "end".into(),
                 name: "done".into(),
                 args: serde_json::json!({"summary": "script finished"}),
+                extra: None,
             })]
         });
+        let mut steps = VecDeque::from(steps);
+        if let Some(ScriptStep::BeforeHeaders(d)) = steps.front() {
+            tokio::time::sleep(*d).await;
+            steps.pop_front();
+        }
         let times = self.emit_times.clone();
-        let stream = futures::stream::unfold(VecDeque::from(steps), move |mut steps| {
+        let stream = futures::stream::unfold(steps, move |mut steps| {
             let times = times.clone();
             async move {
                 loop {
@@ -109,6 +119,7 @@ impl Provider for ScriptedProvider {
                             return Some((Err(ProviderError::Protocol(e)), steps))
                         }
                         ScriptStep::Event(e) => return Some((Ok(e), steps)),
+                        ScriptStep::BeforeHeaders(d) => tokio::time::sleep(d).await,
                     }
                 }
             }

@@ -266,7 +266,11 @@ impl Agent {
             };
             let stream = tokio::select! {
                 r = self.provider.stream(request) => r,
-                _ = self.control.cancelled() => return TaskOutcome::Cancelled,
+                _ = self.control.cancelled() => {
+                    // Still waiting for the model: count it as such, not as Swoop's.
+                    rec.span(Stage::Request, request_start, Instant::now(), "cancelled");
+                    return TaskOutcome::Cancelled;
+                }
             };
             let headers_at = Instant::now();
             rec.span(Stage::Request, request_start, headers_at, "");
@@ -321,6 +325,8 @@ impl Agent {
                             t.body_bytes = stats.body_bytes;
                             t.images = stats.images;
                             t.image_bytes = stats.image_bytes;
+                            t.retries = stats.retries;
+                            t.retry_wait_ms = stats.retry_wait.as_secs_f64() * 1000.0;
                         }
                     }
                     Some(Ok(StreamEvent::Usage(u))) => {
@@ -895,6 +901,7 @@ mod tests {
                         body_bytes: 5000,
                         images: 1,
                         image_bytes: 4000,
+                        ..Default::default()
                     })),
                     ScriptStep::Delay(Duration::from_millis(80)),
                     ScriptStep::Text("ok".into()),
@@ -1126,6 +1133,29 @@ mod tests {
             panic!()
         };
         assert_eq!(calls.len(), results.len());
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_the_model_has_not_answered_counts_as_model_time() {
+        let mut r = rig(
+            vec![vec![ScriptStep::BeforeHeaders(Duration::from_secs(10))]],
+            Arc::new(AllowAll),
+            cfg(),
+        );
+        let control = r.control.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            control.cancel();
+        });
+        let (_tx, mut rx) = unbounded_channel();
+        assert_eq!(
+            r.agent.run_task("go".into(), &mut rx).await,
+            TaskOutcome::Cancelled
+        );
+        let t = r.agent.last_trace().expect("trace");
+        let totals = t.stage_totals();
+        assert!(totals["request"] >= 140.0, "{totals:?}");
+        assert!(t.overhead_ms() < 50.0, "not Swoop's time: {totals:?}");
     }
 
     #[tokio::test]

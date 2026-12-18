@@ -19,6 +19,9 @@ pub struct Settings {
     pub base_url: Option<String>,
     /// Override the coordinate system (normally picked from the model name).
     pub coord_mode: Option<CoordMode>,
+    /// How hard a reasoning model thinks: "minimal", "low", "medium" or "high".
+    /// Empty: the model's default. Lower is faster.
+    pub reasoning_effort: String,
     pub max_tokens: u32,
     pub max_steps: u32,
     pub keep_frames: usize,
@@ -37,6 +40,9 @@ pub struct Settings {
     // Control
     /// Pointer speed in px/s (0 = instant).
     pub mouse_speed: f64,
+    /// The longest one pointer move may take, in ms (0 = jump instantly). Raise it
+    /// with a low `mouse_speed` to follow every move.
+    pub max_glide_ms: u64,
     pub typing_delay_ms: u64,
     /// X11: pause before pressing the same key twice in a row, for apps that drop
     /// fast repeats (0 = none).
@@ -75,6 +81,7 @@ impl Default for Settings {
             model: None,
             base_url: None,
             coord_mode: None,
+            reasoning_effort: String::new(),
             max_tokens: 2048,
             max_steps: 80,
             keep_frames: 2,
@@ -86,6 +93,7 @@ impl Default for Settings {
             settle_threshold: 0.8,
             monitor: None,
             mouse_speed: 4000.0,
+            max_glide_ms: swoop_input::DEFAULT_MAX_GLIDE_MS,
             typing_delay_ms: 0,
             repeat_key_gap_ms: swoop_input::DEFAULT_REPEAT_KEY_GAP_MS,
             safety: "standard".into(),
@@ -172,6 +180,9 @@ impl Settings {
         if let Some(v) = get("SWOOP_MOUSE_SPEED").and_then(|v| v.parse().ok()) {
             self.mouse_speed = v;
         }
+        if let Some(v) = get("SWOOP_REASONING_EFFORT") {
+            self.reasoning_effort = v;
+        }
         if let Some(v) = get("SWOOP_HARNESS") {
             self.harness = v;
         }
@@ -215,6 +226,7 @@ impl Settings {
             base_url: self.base_url.clone(),
             api_key: None,
             coord_mode: self.coord_mode,
+            reasoning_effort: Some(self.reasoning_effort.clone()).filter(|e| !e.trim().is_empty()),
         }
     }
 

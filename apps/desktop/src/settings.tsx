@@ -206,6 +206,28 @@ function SettingsPage() {
             onChange={(e) => set("mouse_speed", Number(e.target.value))}
           />
         </Field>
+        <Field
+          label={`${t.maxGlide}: ${form.max_glide_ms <= 0 ? t.instant : `${form.max_glide_ms} ms`}`}
+          help={t.maxGlideHelp}
+        >
+          <input
+            type="range"
+            min={0}
+            max={800}
+            step={25}
+            value={form.max_glide_ms}
+            onChange={(e) => set("max_glide_ms", Number(e.target.value))}
+          />
+        </Field>
+        <Field label={t.reasoningEffort} help={t.reasoningEffortHelp}>
+          <select value={form.reasoning_effort} onChange={(e) => set("reasoning_effort", e.target.value)}>
+            <option value="">{t.reasoningDefault}</option>
+            <option value="minimal">minimal</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+        </Field>
         <Field label={t.confirm}>
           <select value={form.confirm} onChange={(e) => set("confirm", e.target.value)}>
             <option value="countdown">{t.confirmCountdown}</option>

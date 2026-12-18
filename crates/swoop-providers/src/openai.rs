@@ -22,6 +22,7 @@ pub struct OpenAiCompatible {
     pub(crate) extra_headers: Vec<(String, String)>,
     /// Ask for token usage at the end of the stream (`stream_options.include_usage`).
     pub(crate) stream_usage: bool,
+    pub(crate) reasoning_effort: Option<String>,
 }
 
 #[async_trait]
@@ -30,12 +31,13 @@ impl Provider for OpenAiCompatible {
         format!("{}/{}", self.preset_id, self.model)
     }
 
+    async fn warm_up(&self) {
+        crate::http::warm_up(&self.http, &self.base_url).await;
+    }
+
     async fn stream(&self, req: ModelRequest<'_>) -> Result<EventStream, ProviderError> {
         let timer = RequestTimer::start(&req);
-        let mut body = request_body(&self.model, self.max_tokens_field, &req);
-        if self.stream_usage {
-            body["stream_options"] = json!({"include_usage": true});
-        }
+        let body = self.body(&req);
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut headers = self.extra_headers.clone();
         if let Some(key) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
@@ -50,6 +52,19 @@ impl Provider for OpenAiCompatible {
             timer,
         )
         .await
+    }
+}
+
+impl OpenAiCompatible {
+    fn body(&self, req: &ModelRequest<'_>) -> Value {
+        let mut body = request_body(&self.model, self.max_tokens_field, req);
+        if self.stream_usage {
+            body["stream_options"] = json!({"include_usage": true});
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        body
     }
 }
 
@@ -83,11 +98,16 @@ pub fn request_body(model: &str, max_tokens_field: &str, req: &ModelRequest<'_>)
                     msg["tool_calls"] = calls
                         .iter()
                         .map(|c| {
-                            json!({
+                            let mut call = json!({
                                 "id": c.id,
                                 "type": "function",
                                 "function": {"name": c.name, "arguments": c.args.to_string()}
-                            })
+                            });
+                            // Back exactly as received: Gemini needs its signatures.
+                            if let Some(extra) = &c.extra {
+                                call["extra_content"] = extra.clone();
+                            }
+                            call
                         })
                         .collect();
                 }
@@ -163,6 +183,8 @@ struct PendingTool {
     id: String,
     name: String,
     args: String,
+    /// `extra_content` sent with the call (Gemini's thought signature).
+    extra: Option<Value>,
     emitted: bool,
 }
 
@@ -191,6 +213,7 @@ impl StreamParser {
             id: p.id.clone(),
             name: p.name.clone(),
             args,
+            extra: p.extra.clone(),
         }));
     }
 
@@ -254,6 +277,9 @@ impl StreamParser {
                     let p = self.pending.get_mut(&index).expect("inserted above");
                     if p.emitted {
                         continue;
+                    }
+                    if let Some(extra) = tc.get("extra_content").filter(|v| !v.is_null()) {
+                        p.extra = Some(extra.clone());
                     }
                     if let Some(name) = tc["function"]["name"].as_str() {
                         if p.name.is_empty() || !p.name.ends_with(name) {
@@ -348,7 +374,8 @@ mod tests {
             vec![ToolCall {
                 id: "a".into(),
                 name: "click".into(),
-                args: json!({"x": 1, "y": 2})
+                args: json!({"x": 1, "y": 2}),
+                extra: None,
             }]
         );
         let e4 = p.feed(&chunk(json!({"tool_calls": [{"index": 1, "id": "b", "function": {"name": "done", "arguments": "{\"summary\":\"ok\"}"}}]}))).unwrap();
@@ -444,6 +471,7 @@ mod tests {
                     id: "a".into(),
                     name: "click".into(),
                     args: json!({"x": 1, "y": 1}),
+                    extra: None,
                 }],
             },
             Message::ToolResults {
@@ -477,5 +505,76 @@ mod tests {
             .starts_with("data:image/jpeg;base64,"));
         assert_eq!(body["max_completion_tokens"], 50);
         assert_eq!(body["tools"][0]["type"], "function");
+    }
+
+    #[test]
+    fn reasoning_effort_is_sent_only_when_set() {
+        let req = ModelRequest {
+            system: "s",
+            messages: &[],
+            tools: &[],
+            max_tokens: 10,
+            keep_frames: 0,
+        };
+        for (effort, sent) in [(Some(" low "), Some("low")), (Some(""), None), (None, None)] {
+            let r = crate::build(&crate::ProviderSpec {
+                preset: "gemini".into(),
+                api_key: Some("k".into()),
+                reasoning_effort: effort.map(str::to_string),
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(r.provider.id(), "gemini/gemini-3.8-flash");
+            let p = OpenAiCompatible {
+                http: HttpClient::new().unwrap(),
+                preset_id: "gemini".into(),
+                base_url: String::new(),
+                api_key: None,
+                model: "m".into(),
+                max_tokens_field: "max_tokens",
+                extra_headers: vec![],
+                stream_usage: false,
+                reasoning_effort: effort
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_string),
+            };
+            assert_eq!(p.body(&req)["reasoning_effort"].as_str(), sent);
+        }
+    }
+
+    #[test]
+    fn thought_signatures_go_back_with_their_calls() {
+        let mut p = StreamParser::default();
+        let sig = json!({"google": {"thought_signature": "c2lnbmF0dXJl"}});
+        let out = p
+            .feed(&chunk(
+                json!({"tool_calls": [{"index": 0, "id": "a", "type": "function",
+                "extra_content": sig,
+                "function": {"name": "click", "arguments": "{\"x\": 1, \"y\": 2}"}}]}),
+            ))
+            .unwrap();
+        let call = calls(&out).remove(0);
+        assert_eq!(call.extra.as_ref(), Some(&sig));
+        let msgs = [Message::Assistant {
+            text: String::new(),
+            calls: vec![call],
+        }];
+        let req = ModelRequest {
+            system: "s",
+            messages: &msgs,
+            tools: &[],
+            max_tokens: 10,
+            keep_frames: 1,
+        };
+        let body = request_body("m", "max_tokens", &req);
+        let sent = &body["messages"][1]["tool_calls"][0];
+        assert_eq!(sent["extra_content"], sig);
+        // Calls without provider data send none.
+        let mut plain = StreamParser::default();
+        let out = plain
+            .feed(&chunk(json!({"tool_calls": [{"index": 0, "id": "b", "function": {"name": "done", "arguments": "{}"}}]})))
+            .unwrap();
+        assert_eq!(calls(&out)[0].extra, None);
     }
 }

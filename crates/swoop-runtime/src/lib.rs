@@ -34,6 +34,7 @@ pub enum Mode {
 enum Command {
     NewConversation,
     Reconfigure(Box<Settings>),
+    WarmUp,
 }
 
 /// Cheap, cloneable handle to a running Swoop.
@@ -69,6 +70,12 @@ impl Handle {
 
     pub fn new_conversation(&self) {
         let _ = self.commands.send(Command::NewConversation);
+    }
+
+    /// A task is likely soon (the HUD opened, a prompt is shown): connect to the
+    /// model now so the first request does not wait for DNS, TCP and TLS.
+    pub fn warm_up(&self) {
+        let _ = self.commands.send(Command::WarmUp);
     }
 
     /// Apply new settings (provider, model, safety...) from the next task on.
@@ -186,6 +193,7 @@ impl Runtime {
             Mode::Live => Arc::new(EnigoExecutor::new(
                 InputConfig {
                     mouse_speed: settings.mouse_speed,
+                    max_glide: Duration::from_millis(settings.max_glide_ms),
                     typing_delay: Duration::from_millis(settings.typing_delay_ms),
                     repeat_key_gap_ms: settings.repeat_key_gap_ms,
                     ..Default::default()
@@ -230,6 +238,12 @@ impl Runtime {
             control.clone(),
         );
         let model_id = resolved.provider.id();
+        let mut provider = resolved.provider.clone();
+        let warm = |p: &Arc<dyn swoop_core::Provider>| {
+            let p = p.clone();
+            tokio::spawn(async move { p.warm_up().await });
+        };
+        warm(&provider);
 
         let (inbox_tx, mut inbox) = unbounded_channel::<String>();
         let (cmd_tx, mut commands) = unbounded_channel::<Command>();
@@ -243,11 +257,14 @@ impl Runtime {
                         Some(Command::Reconfigure(s)) => match swoop_providers::build(&s.provider_spec()) {
                             Ok(r) => {
                                 *agent.config_mut() = agent_config(&s, r.coord_mode);
+                                provider = r.provider.clone();
+                                warm(&provider);
                                 agent.set_provider(r.provider, r.coord_mode);
                                 agent.set_policy(policy(&s));
                             }
                             Err(e) => ui_for_loop.status(AgentStatus::Error, &e.to_string()),
                         },
+                        Some(Command::WarmUp) => warm(&provider),
                         None => break,
                     },
                     msg = inbox.recv() => match msg {

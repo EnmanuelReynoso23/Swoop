@@ -103,8 +103,10 @@ function Overlay() {
         const p = toCss(a.target);
         const prev = haloRef.current;
         const speed = snapRef.current?.settings.mouse_speed ?? 4000;
+        const max = snapRef.current?.settings.max_glide_ms ?? 150;
         const dist = prev ? Math.hypot(p.x - prev.x, p.y - prev.y) : 0;
-        const ms = speed <= 0 || !prev ? 0 : Math.min(800, Math.max(40, (dist / speed) * 1000));
+        // The same timing as the real pointer (swoop_input::glide_path).
+        const ms = speed <= 0 || max <= 0 || !prev ? 0 : Math.min(max, Math.max(40, (dist / speed) * 1000));
         setHalo({ x: p.x, y: p.y, ms, pulse: Date.now() });
         // Never sit where Swoop is about to click.
         const r = pill.current?.getBoundingClientRect();
