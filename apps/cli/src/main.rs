@@ -91,6 +91,9 @@ enum Cmd {
     Key { provider: String },
     /// Show the config file location and current settings.
     Config,
+    /// Serve Swoop's screen and input as MCP tools over stdio, for Claude Code,
+    /// Claude Desktop or another MCP client: `claude mcp add swoop -- swoop mcp`.
+    Mcp,
     /// Show a saved timing trace (the newest one by default).
     Trace {
         /// A trace file; defaults to the newest in the traces folder.
@@ -174,6 +177,13 @@ fn main() -> ExitCode {
             Some(Cmd::Key { provider }) => cmd_key(&provider),
             Some(Cmd::Config) => cmd_config(&settings),
             Some(Cmd::Trace { file, chrome }) => cmd_trace(file, chrome),
+            Some(Cmd::Mcp) => match swoop_runtime::mcp::serve(&settings).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("swoop mcp: {e}");
+                    ExitCode::FAILURE
+                }
+            },
             None => {
                 let task = cli.task.join(" ");
                 let mode = if cli.dry_run {

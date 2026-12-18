@@ -4,6 +4,7 @@
 //! screen capture, real (or dry-run) input, the safety policy and the takeover
 //! monitor. The CLI and the desktop app are thin layers on top of [`Runtime`].
 
+pub mod mcp;
 pub mod settings;
 
 use std::path::{Path, PathBuf};

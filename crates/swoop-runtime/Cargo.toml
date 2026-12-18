@@ -14,7 +14,7 @@ swoop-capture.workspace = true
 swoop-input.workspace = true
 swoop-safety.workspace = true
 swoop-a11y.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

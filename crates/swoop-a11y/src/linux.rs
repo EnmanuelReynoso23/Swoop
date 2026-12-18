@@ -201,6 +201,7 @@ impl AtSpi {
                 },
                 focused: states.contains(State::Focused),
                 password,
+                editable: states.contains(State::Editable),
             },
         ))
     }

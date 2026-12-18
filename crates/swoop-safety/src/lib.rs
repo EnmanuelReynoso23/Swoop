@@ -245,7 +245,9 @@ impl RulePolicy {
 impl Policy for RulePolicy {
     fn assess(&self, action: &Action) -> Verdict {
         match action {
-            Action::TypeText { text, sensitive } => self.assess_text(text, *sensitive),
+            Action::TypeText {
+                text, sensitive, ..
+            } => self.assess_text(text, *sensitive),
             Action::PressKeys {
                 keys, sensitive, ..
             } => self.assess_keys(keys, *sensitive),
@@ -266,6 +268,7 @@ mod tests {
         Action::TypeText {
             text: t.into(),
             sensitive: false,
+            paced: false,
         }
     }
 

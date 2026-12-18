@@ -21,6 +21,11 @@ pub trait Screen: Send + Sync {
 
     /// Capture only runs while a task is active, to save CPU and protect privacy.
     fn set_active(&self, _active: bool) {}
+
+    /// Remember the screen before an action, so the next [`Screen::settled`] can
+    /// wait briefly for the action's first visible effect (a dialog that takes
+    /// most of a second to open) instead of returning the unchanged screen.
+    fn mark_before(&self) {}
 }
 
 /// A small vision model that finds a described target on a screenshot, so the

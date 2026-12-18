@@ -15,7 +15,7 @@ use futures::StreamExt;
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::a11y::{Accessibility, ElementList};
+use crate::a11y::{Accessibility, ElementList, UiElement};
 use crate::action::{Action, Platform};
 use crate::control::Control;
 use crate::geometry::{CoordMode, Frame, Point};
@@ -168,6 +168,8 @@ pub struct Agent {
     last_trace: Option<TaskTrace>,
     a11y: Option<Arc<dyn Accessibility>>,
     grounder: Option<Arc<dyn Grounder>>,
+    /// The screen was marked before this turn's first action.
+    marked: std::sync::atomic::AtomicBool,
 }
 
 impl Agent {
@@ -193,6 +195,7 @@ impl Agent {
             last_trace: None,
             a11y: None,
             grounder: None,
+            marked: Default::default(),
         }
     }
 
@@ -527,6 +530,8 @@ impl Agent {
         rec: &mut Recorder,
         settle: bool,
     ) -> Result<(Frame, (Instant, FrameInfo)), String> {
+        self.marked
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let start = Instant::now();
         let capture = async {
             let f = if settle {
@@ -650,17 +655,13 @@ impl Agent {
             })
     }
 
-    /// Whether typing `text` now would put it in a password field, and the person
-    /// did not give it.
-    async fn types_into_password(&self, text: &str) -> bool {
-        let Some(a11y) = &self.a11y else { return false };
-        if self.person_wrote(text) {
-            return false;
-        }
-        matches!(
-            tokio::time::timeout(FOCUS_TIMEOUT, a11y.focused()).await,
-            Ok(Some(e)) if e.password
-        )
+    /// The element with the keyboard focus, if the accessibility tree says.
+    async fn focus(&self) -> Option<UiElement> {
+        let a11y = self.a11y.as_ref()?;
+        tokio::time::timeout(FOCUS_TIMEOUT, a11y.focused())
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Run one tool call and add it to the turn's trace.
@@ -738,9 +739,17 @@ impl Agent {
             _ => {}
         }
 
+        let mut action = action;
         let mut verdict = self.policy.assess(&action);
-        if let (Verdict::Allow, Action::TypeText { text, .. }) = (&verdict, &action) {
-            if self.types_into_password(text).await {
+        if let Action::TypeText { text, paced, .. } = &mut action {
+            let focus = self.focus().await;
+            // Keys typed outside a text field are commands: type them at a
+            // person's pace so the app sees every one.
+            *paced = focus.as_ref().is_some_and(|e| !e.editable && !e.password);
+            if verdict == Verdict::Allow
+                && focus.is_some_and(|e| e.password)
+                && !self.person_wrote(text)
+            {
                 verdict = Verdict::Confirm("types into a password field".into());
             }
         }
@@ -780,7 +789,12 @@ impl Agent {
         let label = action_label(&action);
         let start = Instant::now();
         let result = tokio::select! {
-            r = self.executor.execute(&action) => Some(r),
+            r = async {
+                if !self.marked.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    self.screen.mark_before();
+                }
+                self.executor.execute(&action).await
+            } => Some(r),
             _ = self.control.cancelled() => None,
         };
         let end = Instant::now();
@@ -886,7 +900,6 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::a11y::UiElement;
     use crate::geometry::Rect;
     use crate::testing::*;
     use crate::traits::AllowAll;
@@ -956,6 +969,7 @@ mod tests {
             },
             focused: false,
             password: false,
+            editable: false,
         }
     }
 

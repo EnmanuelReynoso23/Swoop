@@ -165,6 +165,8 @@ struct Shared {
     wake_lock: Mutex<()>,
     seq: AtomicU64,
     last_error: Mutex<Option<String>>,
+    /// Set by `mark_before`, used once by `settled`.
+    before: Mutex<Option<(Instant, Arc<RgbaImage>)>>,
 }
 
 /// The continuous capturer. Implements [`swoop_core::Screen`].
@@ -186,6 +188,7 @@ impl CaptureScreen {
             wake_lock: Mutex::new(()),
             seq: AtomicU64::new(0),
             last_error: Mutex::new(None),
+            before: Mutex::new(None),
         });
         let screen = Self {
             cfg,
@@ -195,6 +198,26 @@ impl CaptureScreen {
         };
         screen.spawn();
         screen
+    }
+
+    /// Remember the screen as it is now, before an action, so the next
+    /// [`Screen::settled`] waits (a little) for the action's first visible effect
+    /// instead of returning the unchanged screen. Only grabs, never encodes.
+    pub fn mark_before(&self) -> Result<(), String> {
+        let recent = self
+            .shared
+            .latest
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|r| r.at.elapsed() < Duration::from_millis(100))
+            .map(|r| r.image.clone());
+        let image = match recent {
+            Some(i) => i,
+            None => self.grab_now()?.image,
+        };
+        *self.shared.before.lock().unwrap() = Some((Instant::now(), image));
+        Ok(())
     }
 
     /// Check that capture works at all (permissions, display). Captures one frame.
@@ -344,11 +367,33 @@ impl CaptureScreen {
     }
 
     fn settled_blocking(&self, timeout: Duration) -> Result<Frame, String> {
+        // The screen from just before the action, if the caller marked it.
+        let entry = Instant::now();
+        let before = self
+            .shared
+            .before
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(at, _)| entry.saturating_duration_since(*at) < BEFORE_MAX_AGE)
+            .map(|(_, image)| image);
         // Give the app a moment to react to the input before judging.
         thread::sleep(Duration::from_millis(60));
         let deadline = Instant::now() + timeout;
+        // While nothing has changed since the action, keep watching this long:
+        // a dialog or menu can take most of a second to appear.
+        let quiet_until = (entry + QUIET_WAIT).min(deadline);
+        let threshold = self.cfg.settle_threshold;
         let step = self.interval() * 3 + Duration::from_millis(300);
         let mut prev = self.wait_newer(Instant::now(), step.min(timeout))?;
+        // Any pixel counts: a moved selection or one typed digit is a change,
+        // though too small for the thumbnail.
+        let differs = |r: &Raw| {
+            before
+                .as_ref()
+                .is_none_or(|b| b.as_raw() != r.image.as_raw())
+        };
+        let mut changed = differs(&prev);
         loop {
             let now = Instant::now();
             if now >= deadline {
@@ -363,7 +408,9 @@ impl CaptureScreen {
                 // The thread stalled for a whole step: capture directly.
                 None => self.grab_now()?,
             };
-            if diff(&prev.thumb, &cur.thumb) <= self.cfg.settle_threshold {
+            changed = changed || differs(&cur);
+            let still = diff(&prev.thumb, &cur.thumb) <= threshold;
+            if still && (changed || Instant::now() >= quiet_until) {
                 return self.encode(&cur);
             }
             prev = cur;
@@ -371,6 +418,11 @@ impl CaptureScreen {
         self.encode(&prev)
     }
 }
+
+/// A baseline from [`CaptureScreen::mark_before`] older than this is ignored.
+const BEFORE_MAX_AGE: Duration = Duration::from_secs(30);
+/// How long `settled` waits for an action's first visible effect.
+const QUIET_WAIT: Duration = Duration::from_millis(900);
 
 /// How a frame is encoded for the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -472,6 +524,12 @@ impl Screen for CaptureScreen {
 
     async fn settled(&self, timeout: Duration) -> Result<Frame, String> {
         tokio::task::block_in_place(|| self.settled_blocking(timeout))
+    }
+
+    fn mark_before(&self) {
+        if let Err(e) = tokio::task::block_in_place(|| CaptureScreen::mark_before(self)) {
+            tracing::debug!("no baseline before the action: {e}");
+        }
     }
 
     fn set_active(&self, active: bool) {
@@ -618,6 +676,46 @@ mod tests {
             img.get_pixel(10, 10).0[0] > 190,
             "the settled frame is the stable one"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settle_waits_for_a_late_change() {
+        // Static for the first 20 grabs (~400 ms at 50 fps), then one change:
+        // like a dialog that takes a while to open after a key press.
+        let n = Arc::new(AtomicU64::new(0));
+        let n2 = n.clone();
+        let factory: GrabberFactory =
+            Arc::new(move || Ok(Box::new(LateGrabber { n: n2.clone() }) as Box<dyn Grabber>));
+        let cfg = CaptureConfig {
+            fps: 50.0,
+            ..Default::default()
+        };
+        let s = CaptureScreen::new(cfg, factory);
+        s.set_active(true);
+        s.mark_before().unwrap();
+        let f = s.settled(Duration::from_secs(3)).await.unwrap();
+        let img = image::load_from_memory(&f.image).unwrap().to_rgb8();
+        assert!(img.get_pixel(10, 10).0[0] > 190, "saw the late change");
+    }
+
+    struct LateGrabber {
+        n: Arc<AtomicU64>,
+    }
+
+    impl Grabber for LateGrabber {
+        fn grab(&mut self) -> Result<(RgbaImage, Rect), String> {
+            let i = self.n.fetch_add(1, Ordering::SeqCst);
+            let v = if i < 20 { 20 } else { 230 };
+            Ok((
+                RgbaImage::from_pixel(320, 180, Rgba([v, v, v, 255])),
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 320,
+                    height: 180,
+                },
+            ))
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

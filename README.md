@@ -67,6 +67,21 @@ platform, every model, no region locks.
 | `ollama` | Nothing: local and free | `qwen3-vl:8b` |
 | `lmstudio`, `vllm`, `custom` | Any OpenAI-compatible server | choose one |
 
+**Use Claude with your own Claude account (no API key): Swoop as an MCP server.**
+Claude Code or Claude Desktop is the brain; Swoop gives it eyes and hands:
+
+```bash
+claude mcp add swoop -- ~/.local/bin/swoop mcp
+```
+
+Tools: `screenshot` (the image plus the numbered element list), `click` (by `element`
+number or x/y), `type_text`, `press_keys`, `scroll`, `drag`, `move_mouse`, `wait`.
+Every action returns the screen as it is afterwards. Swoop's safety policy still
+applies: blocked actions never run, and actions it wants reviewed come back asking
+Claude to get your OK in the chat first. Esc twice stops it. In Claude Desktop, add
+`{"mcpServers": {"swoop": {"command": "/home/you/.local/bin/swoop", "args": ["mcp"]}}}`
+to its MCP config.
+
 Swoop only uses each company's official sign-in methods. "Sign in with ChatGPT" and
 signing in with Google are planned once they can be offered within those companies'
 terms. Claude is used with an API key or through OpenRouter: Anthropic does not

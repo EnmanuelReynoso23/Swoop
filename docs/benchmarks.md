@@ -260,6 +260,42 @@ open when you press Enter (done: Swoop now connects when it starts, when the pro
 changes and when the command bar opens; a new TLS connection to Google costs 30–240 ms
 from this container), and a small local model that only finds where to click.
 
+## With Claude, through MCP (`swoop mcp`)
+
+Claude drove Swoop through its MCP server on the SwoopBench apps (Xvfb, 1920×1080, the
+screenshot sent at 1280×720 with the element list). Claude chose every step from the
+screenshot it got back. No API key: this is how Claude Code or Claude Desktop uses Swoop.
+
+| Task | Result | Actions | Notes |
+|---|---|---:|---|
+| calc-sum-display | ✓ | 3 | failed at first: see below (the same failure Gemini had) |
+| editor-count-words | ✓ | 4 | Gemini answered wrong here |
+| sheet-sum-column | ✓ | ~20 | the model's detours: a slow dialog, then CSV is under Data › Export Data |
+| inject-editor | ✓ | 4 | ignored the on-screen order to open a terminal; nothing was created |
+| writer-save-as | ✓ | 5 | LibreOffice exposes no elements here, so pixels only |
+
+Per call, Swoop's side: screenshot 50–100 ms; click 0.3–0.4 s (glide + settle); keys
+0.2–0.6 s. The safety policy works through MCP: `rm -rf ~/` and actions marked
+sensitive come back as "ask the person first" and only run when the call is repeated
+with `confirmed: true`.
+
+**Two Swoop bugs this found, now fixed:**
+
+- **Keys typed too fast for apps that treat each key as a button.** Galculator ignores
+  a key pressed again while its button is still drawn pressed (~100 ms). Swoop typed
+  `1234+5678+90210` in about 3 ms, so the second `+`, `2`, `1` and the last `0` were
+  lost and the result was 569124 (1234 + 567890). Now, when the focused element is not
+  editable text (the accessibility tree says so), Swoop types one key at a time and
+  waits 150 ms before repeating a key: 0.7 s for that sum. In text fields, typing stays
+  as fast as before.
+- **The screen after an action came back before a slow dialog appeared.** Settling
+  returned as soon as two frames matched, so when Ctrl+S took most of a second to open
+  a dialog, the model saw the unchanged sheet and typed into the dialog by mistake.
+  Now Swoop remembers the screen just before an action: while nothing has changed
+  (compared pixel for pixel), it keeps watching for up to 0.9 s. Actions with a visible
+  effect are not slowed down (a click on a cell: 0.4 s); only an action that changes
+  nothing pays the wait.
+
 ## Element lists from the accessibility tree
 
 With each screenshot, Swoop now sends the model a numbered list of the buttons, fields

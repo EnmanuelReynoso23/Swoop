@@ -27,6 +27,7 @@ fn main() {
     rt.block_on(exec.execute(&Action::TypeText {
         text,
         sensitive: false,
+        paced: false,
     }))
     .expect("typing failed");
     println!("{:.1}", t.elapsed().as_secs_f64() * 1000.0);

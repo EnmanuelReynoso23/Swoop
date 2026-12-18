@@ -292,6 +292,7 @@ fn input_benches(
         block(exec.execute(&Action::TypeText {
             text: text.clone(),
             sensitive: false,
+            paced: false,
         }))
         .map_err(|e| format!("typing failed: {e}"))?;
         let sent = t0.elapsed();

@@ -1,6 +1,7 @@
 //! Real input with `enigo`, on a dedicated thread (input handles are not `Send` on
 //! every platform, and a single thread keeps events strictly ordered).
 
+use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -16,6 +17,10 @@ use crate::{glide_path, to_enigo_key};
 /// Sent back to back by default: every app measured types doubled letters fine
 /// (see docs/benchmarks.md).
 pub const DEFAULT_REPEAT_KEY_GAP_MS: u32 = 0;
+/// Paced typing: the pause after each key, and the least time between two
+/// presses of the same key.
+const PACED_GAP: Duration = Duration::from_millis(15);
+const PACED_REPEAT: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone)]
 pub struct InputConfig {
@@ -218,6 +223,9 @@ impl Worker<'_> {
                     .map_err(err)?;
                 moved
             }
+            Action::TypeText {
+                text, paced: true, ..
+            } => self.type_paced(text),
             Action::TypeText { text, .. } => self.type_text(text),
             Action::PressKeys { keys, .. } => {
                 let mapped: Vec<_> = keys
@@ -314,6 +322,35 @@ impl Worker<'_> {
         }
         self.control
             .mark_agent_input(Duration::from_millis(150), Some(to));
+        Ok(())
+    }
+
+    /// One key at a time, like a person pressing buttons: a key waits until
+    /// [`PACED_REPEAT`] after its last press (apps such as calculators ignore a
+    /// button pressed again while it is still drawn pressed).
+    fn type_paced(&mut self, text: &str) -> Result<(), String> {
+        let mut last: HashMap<char, Instant> = HashMap::new();
+        for c in text.chars() {
+            if let Some(t) = last.get(&c) {
+                let since = t.elapsed();
+                if since < PACED_REPEAT {
+                    thread::sleep(PACED_REPEAT - since);
+                }
+            }
+            self.control
+                .mark_agent_input(PACED_GAP + Duration::from_millis(200), None);
+            let one = c.to_string();
+            match self.typer.as_deref_mut() {
+                Some(t) => t.type_text(&one, |_| {})?,
+                None if c == '\n' => self
+                    .enigo
+                    .key(enigo::Key::Return, Direction::Click)
+                    .map_err(err)?,
+                None => self.enigo.text(&one).map_err(err)?,
+            }
+            last.insert(c, Instant::now());
+            thread::sleep(PACED_GAP);
+        }
         Ok(())
     }
 

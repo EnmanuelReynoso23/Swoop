@@ -22,6 +22,9 @@ pub struct UiElement {
     pub rect: Rect,
     pub focused: bool,
     pub password: bool,
+    /// Takes typed text (an entry or document). Keys typed elsewhere act as
+    /// commands, so Swoop types them at a person's pace.
+    pub editable: bool,
 }
 
 impl UiElement {
@@ -166,6 +169,7 @@ mod tests {
             },
             focused: false,
             password: false,
+            editable: false,
         }
     }
 

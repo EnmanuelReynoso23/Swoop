@@ -635,6 +635,7 @@ mod tests {
         let a = Action::TypeText {
             text: "my secret".into(),
             sensitive: true,
+            paced: false,
         };
         assert_eq!(action_label(&a), "type 9 chars");
     }

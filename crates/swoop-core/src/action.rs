@@ -227,6 +227,10 @@ pub enum Action {
     TypeText {
         text: String,
         sensitive: bool,
+        /// Type one key at a time at a person's pace: the focus is not a text
+        /// field, so each key is a command (a calculator's buttons) and an app may
+        /// drop one that repeats too fast.
+        paced: bool,
     },
     PressKeys {
         keys: Vec<Key>,
@@ -351,6 +355,7 @@ impl Action {
                 Ok(Action::TypeText {
                     text: text.to_string(),
                     sensitive: get_bool(args, "sensitive"),
+                    paced: false,
                 })
             }
             "press_keys" => {

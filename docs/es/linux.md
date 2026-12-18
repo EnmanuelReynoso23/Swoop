@@ -68,8 +68,29 @@ ollama pull qwen3-vl:8b
 swoop -p ollama
 ```
 
+**Claude con tu propia cuenta, sin clave de API** (Claude Code o Claude
+Desktop). Aquí Claude es el cerebro y Swoop le da ojos y manos por MCP:
+
+```bash
+claude mcp add swoop -- ~/.local/bin/swoop mcp
+```
+
+Luego, en Claude Code, pídele algo como "abre la calculadora y suma 1234 +
+5678". Claude ve la pantalla con la herramienta `screenshot` (más la lista
+numerada de elementos), hace clic, escribe y usa atajos, y cada acción le
+devuelve cómo quedó la pantalla. Claude Code te pide permiso para cada
+herramienta la primera vez. Las reglas de seguridad de Swoop siguen activas:
+lo peligroso se bloquea y lo delicado (contraseñas, enviar, pagar) vuelve
+como "pídele permiso a la persona". Esc dos veces lo detiene.
+
+En Claude Desktop, agrégalo en su archivo de configuración de MCP:
+
+```json
+{ "mcpServers": { "swoop": { "command": "/home/TU_USUARIO/.local/bin/swoop", "args": ["mcp"] } } }
+```
+
 **Otras:**
-- Claude: `swoop key anthropic`
+- Claude con clave de API: `swoop key anthropic`
 - GPT: `swoop key openai`
 - OpenRouter: `swoop login openrouter` (te conectas con tu cuenta)
 
