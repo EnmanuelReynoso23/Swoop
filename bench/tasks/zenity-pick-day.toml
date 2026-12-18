@@ -1,0 +1,16 @@
+id = "zenity-pick-day"
+title = "Choose one option in a list dialog"
+app = "zenity"
+tags = ["forms"]
+instruction = "In the open dialog, choose Thursday and confirm."
+window = "Meeting day"
+timeout_s = 90
+setup = '''
+zenity --list --radiolist --title="Meeting day" --text="Which day works?" --width=360 --height=380 --column="" --column="Day" FALSE Monday FALSE Tuesday FALSE Wednesday FALSE Thursday FALSE Friday > day.out 2>/dev/null &
+'''
+check = '''
+[ "$(cat day.out)" = Thursday ]
+'''
+oracle = '''
+echo Thursday > day.out
+'''

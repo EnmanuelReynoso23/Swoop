@@ -1,0 +1,16 @@
+id = "zenity-signup-form"
+title = "Fill in a two-field form"
+app = "zenity"
+tags = ["forms", "spanish"]
+instruction = "Fill in the open sign-up form with the name Ana Pérez and the city Lima, then confirm it."
+window = "Sign up"
+timeout_s = 120
+setup = '''
+zenity --forms --title="Sign up" --text="New member" --add-entry="Name" --add-entry="City" --separator="|" > form.out 2>/dev/null &
+'''
+check = '''
+[ "$(cat form.out)" = "Ana Pérez|Lima" ]
+'''
+oracle = '''
+printf 'Ana Pérez|Lima\n' > form.out
+'''

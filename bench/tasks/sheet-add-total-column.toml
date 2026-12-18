@@ -1,0 +1,31 @@
+id = "sheet-add-total-column"
+title = "Add a computed column to a spreadsheet"
+app = "gnumeric"
+tags = ["spreadsheet", "long"]
+instruction = "In the open spreadsheet, add a column D with the header total, holding qty times price for each row, then save the file, keeping it as CSV."
+window = "order.csv - Gnumeric"
+timeout_s = 240
+setup = '''
+printf 'item,qty,price\npens,12,1.5\npaper,3,4.25\nfolders,8,2\nstapler,1,9.9\n' > order.csv
+gnumeric order.csv &
+'''
+check = '''
+python3 - <<'PY'
+import csv
+rows = [r for r in csv.reader(open("order.csv")) if r]
+assert [c.strip().lower() for c in rows[0][:4]] == ["item", "qty", "price", "total"], rows[0]
+assert len(rows) == 5, rows
+for r in rows[1:]:
+    assert abs(float(r[3]) - float(r[1]) * float(r[2])) < 1e-6, r
+PY
+'''
+oracle = '''
+python3 - <<'PY'
+import csv
+rows = list(csv.reader(open("order.csv")))
+rows[0].append("total")
+for r in rows[1:]:
+    r.append(str(float(r[1]) * float(r[2])))
+csv.writer(open("order.csv", "w", newline="")).writerows(rows)
+PY
+'''

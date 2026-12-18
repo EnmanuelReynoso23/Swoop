@@ -1,0 +1,19 @@
+id = "editor-new-file-save"
+title = "Write a new file and save it in a given folder"
+app = "mousepad"
+tags = ["editor", "long"]
+instruction = "In the open editor, write a shopping list with three lines (milk, bread, eggs) and save it as list.txt in the folder $TASK_DIR."
+window = "Mousepad"
+timeout_s = 180
+setup = '''
+mousepad &
+'''
+check = '''
+python3 - <<'PY'
+lines = [l.strip().lower() for l in open("list.txt").read().split("\n") if l.strip()]
+assert lines == ["milk", "bread", "eggs"], lines
+PY
+'''
+oracle = '''
+printf 'milk\nbread\neggs\n' > list.txt
+'''

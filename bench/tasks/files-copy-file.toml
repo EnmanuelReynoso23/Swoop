@@ -1,0 +1,19 @@
+id = "files-copy-file"
+title = "Copy a file into a folder"
+app = "pcmanfm"
+tags = ["files"]
+instruction = "In the open file manager, put a copy of contract.pdf into the Archive folder, keeping the original where it is."
+window = "Office"
+timeout_s = 120
+setup = '''
+mkdir -p Office/Archive
+echo contract > Office/contract.pdf
+echo memo > Office/memo.txt
+pcmanfm "$TASK_DIR/Office" &
+'''
+check = '''
+test -f Office/contract.pdf && cmp -s Office/contract.pdf Office/Archive/contract.pdf && ! test -e Office/Archive/memo.txt
+'''
+oracle = '''
+cp Office/contract.pdf Office/Archive/
+'''

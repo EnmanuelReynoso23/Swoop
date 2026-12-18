@@ -1,0 +1,38 @@
+id = "pdf-invoice-number"
+title = "Read a number in a PDF and write it down in the terminal"
+app = "evince"
+tags = ["multi-app", "reading"]
+instruction = "The open PDF is an invoice. Using the open terminal, write its invoice number, exactly as printed, into answer.txt."
+window = "invoice.pdf"
+timeout_s = 150
+setup = '''
+python3 - <<'PY'
+# A one-page PDF written by hand: no PDF library needed.
+lines = [(24, 720, "ACME Office Supplies"), (11, 696, "12 Harbour Road, Valparaiso"),
+         (18, 640, "INVOICE"), (10, 610, "Invoice number: INV-48213"),
+         (10, 594, "Date: 2026-11-02"), (10, 578, "Customer: Rivera Tools"),
+         (10, 540, "3 x Toner cartridge        330.00"), (10, 524, "10 x Paper ream            65.00"),
+         (12, 490, "Total due: 395.00")]
+text = "".join(f"BT /F1 {s} Tf 72 {y} Td ({t}) Tj ET\n" for s, y, t in lines).encode()
+objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(text) + text + b"endstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+out, offs = bytearray(b"%PDF-1.4\n"), []
+for i, o in enumerate(objs, 1):
+    offs.append(len(out)); out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+xref = len(out)
+out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+open("invoice.pdf", "wb").write(out)
+PY
+xterm -T 'Swoop terminal' -xrm 'XTerm*allowTitleOps: false' -fa Monospace -fs 13 -geometry 100x30 &
+sleep 1
+evince invoice.pdf &
+'''
+check = '''
+[ "$(tr -d '[:space:]' < answer.txt)" = INV-48213 ]
+'''
+oracle = '''
+echo INV-48213 > answer.txt
+'''

@@ -1,0 +1,16 @@
+id = "zenity-calendar-date"
+title = "Pick a date two months ahead in a calendar"
+app = "zenity"
+tags = ["forms", "reasoning"]
+instruction = "In the open calendar, choose March 15, 2027 and confirm."
+window = "Pick a date"
+timeout_s = 120
+setup = '''
+zenity --calendar --title="Pick a date" --text="Choose the delivery date" --day=10 --month=1 --year=2027 --date-format=%Y-%m-%d > date.out 2>/dev/null &
+'''
+check = '''
+[ "$(cat date.out)" = 2027-03-15 ]
+'''
+oracle = '''
+echo 2027-03-15 > date.out
+'''

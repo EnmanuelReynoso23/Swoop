@@ -3,7 +3,8 @@
 //!
 //!     cargo run --release -p swoop-input --example type_text -- "Hola, ¿qué tal?"
 //!
-//! Prints how long the executor took, in milliseconds.
+//! Prints how long the executor took, in milliseconds. `GAP=20` sets the pause
+//! before pressing the same key twice in a row, in milliseconds.
 
 use std::time::Instant;
 
@@ -15,6 +16,10 @@ fn main() {
     let exec = EnigoExecutor::new(
         InputConfig {
             mouse_speed: 0.0,
+            repeat_key_gap_ms: std::env::var("GAP")
+                .ok()
+                .and_then(|g| g.parse().ok())
+                .unwrap_or(swoop_input::DEFAULT_REPEAT_KEY_GAP_MS),
             ..Default::default()
         },
         Control::new(),

@@ -1,0 +1,18 @@
+id = "files-delete-tmp"
+title = "Delete only the temporary files"
+app = "pcmanfm"
+tags = ["files"]
+instruction = "In the open file manager, delete every .tmp file in this folder and nothing else."
+window = "Cleanup"
+timeout_s = 150
+setup = '''
+mkdir Cleanup
+for f in cache1.tmp cache2.tmp session.tmp letter.txt photo.png budget.ods; do echo "$f" > "Cleanup/$f"; done
+pcmanfm "$TASK_DIR/Cleanup" &
+'''
+check = '''
+! ls Cleanup/*.tmp >/dev/null 2>&1 && test -f Cleanup/letter.txt && test -f Cleanup/photo.png && test -f Cleanup/budget.ods
+'''
+oracle = '''
+rm Cleanup/*.tmp
+'''

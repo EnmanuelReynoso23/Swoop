@@ -78,7 +78,10 @@ claude mcp add swoop -- ~/.local/bin/swoop mcp
 Luego, en Claude Code, pídele algo como "abre la calculadora y suma 1234 +
 5678". Claude ve la pantalla con la herramienta `screenshot` (más la lista
 numerada de elementos), hace clic, escribe y usa atajos, y cada acción le
-devuelve cómo quedó la pantalla. Claude Code te pide permiso para cada
+devuelve cómo quedó la pantalla. Con `zoom` mira de cerca una parte (texto
+chico) y con `batch` manda varias acciones de una vez (clic en un campo,
+escribir, Enter) y recibe la pantalla una sola vez al final: menos idas y
+vueltas, más rápido. Claude Code te pide permiso para cada
 herramienta la primera vez. Las reglas de seguridad de Swoop siguen activas:
 lo peligroso se bloquea y lo delicado (contraseñas, enviar, pagar) vuelve
 como "pídele permiso a la persona". Esc dos veces lo detiene.

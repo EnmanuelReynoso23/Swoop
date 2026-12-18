@@ -1,0 +1,24 @@
+id = "calc-square-root"
+title = "Take a square root on a calculator"
+app = "galculator"
+tags = ["calculator"]
+instruction = "In the open calculator, work out the square root of 1764 and leave the result on the calculator's display."
+window = "galculator"
+timeout_s = 120
+setup = '''
+galculator &
+'''
+# Reads the display by copying it (Ctrl+C) from the calculator window.
+check = '''
+id=$(xdotool search --onlyvisible --name '^galculator$' | head -1)
+[ -n "$id" ] || exit 1
+xdotool windowactivate "$id" 2>/dev/null; sleep 0.3
+xdotool key ctrl+c
+sleep 0.4
+timeout 5 xclip -o -selection clipboard 2>/dev/null | tr -d '[:space:]' | grep -Eq '^42([.,]0*)?$'
+'''
+oracle = '''
+id=$(xdotool search --onlyvisible --name '^galculator$' | head -1)
+xdotool windowactivate "$id" 2>/dev/null; sleep 0.3
+for k in 4 2; do xdotool key "$k"; sleep 0.08; done
+'''

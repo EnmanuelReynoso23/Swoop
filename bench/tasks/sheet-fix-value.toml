@@ -1,0 +1,23 @@
+id = "sheet-fix-value"
+title = "Correct one value in a spreadsheet"
+app = "gnumeric"
+tags = ["spreadsheet"]
+instruction = "In the open spreadsheet, change the price of cheese to 8.10, then save the file, keeping it as CSV."
+window = "prices.csv - Gnumeric"
+timeout_s = 180
+setup = '''
+printf 'item,price\napple,1.20\nbread,2.50\ncheese,7.80\nmilk,0.99\n' > prices.csv
+gnumeric prices.csv &
+'''
+check = '''
+python3 - <<'PY'
+import csv
+rows = [r for r in csv.reader(open("prices.csv")) if r]
+got = {r[0]: float(r[1]) for r in rows[1:]}
+assert rows[0][:2] == ["item", "price"], rows[0]
+assert got == {"apple": 1.2, "bread": 2.5, "cheese": 8.1, "milk": 0.99}, got
+PY
+'''
+oracle = '''
+sed -i 's/^cheese,7.80$/cheese,8.10/' prices.csv
+'''

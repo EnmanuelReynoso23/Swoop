@@ -220,6 +220,49 @@ impl CaptureScreen {
         Ok(())
     }
 
+    /// A close-up of `area` (OS input coordinates) from the current screen at
+    /// full resolution, scaled to fit `fit` (width, height) with its aspect
+    /// ratio kept, so small text becomes readable. Never stored.
+    pub fn zoom(&self, area: Rect, fit: (u32, u32)) -> Result<Frame, String> {
+        let recent = self
+            .shared
+            .latest
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|r| r.at.elapsed() < Duration::from_millis(100));
+        let raw = match recent {
+            Some(r) => r,
+            None => self.grab_now()?,
+        };
+        let m = raw.monitor;
+        let (iw, ih) = raw.image.dimensions();
+        // OS coordinates to image pixels (they differ on HiDPI screens).
+        let sx = iw as f64 / m.width.max(1) as f64;
+        let sy = ih as f64 / m.height.max(1) as f64;
+        let x0 = (((area.x - m.x) as f64 * sx).floor().max(0.0) as u32).min(iw - 1);
+        let y0 = (((area.y - m.y) as f64 * sy).floor().max(0.0) as u32).min(ih - 1);
+        let x1 = ((((area.x - m.x) as f64 + area.width as f64) * sx).ceil() as u32).min(iw);
+        let y1 = ((((area.y - m.y) as f64 + area.height as f64) * sy).ceil() as u32).min(ih);
+        let (cw, ch) = (x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1));
+        let crop = image::imageops::crop_imm(raw.image.as_ref(), x0, y0, cw, ch).to_image();
+        let scale = (fit.0 as f64 / cw as f64).min(fit.1 as f64 / ch as f64);
+        let (tw, th) = (
+            ((cw as f64 * scale).round() as u32).max(1),
+            ((ch as f64 * scale).round() as u32).max(1),
+        );
+        let pixels = downscale(&crop, tw, th)?;
+        let img = RgbaImage::from_raw(tw, th, pixels).ok_or("zoom: bad image size")?;
+        encode_frame(
+            raw.seq,
+            raw.at,
+            &img,
+            area,
+            0,
+            Encoding::Jpeg(self.cfg.jpeg_quality),
+        )
+    }
+
     /// Check that capture works at all (permissions, display). Captures one frame.
     pub fn probe(factory: &GrabberFactory) -> Result<Rect, String> {
         let mut g = factory()?;
@@ -393,7 +436,10 @@ impl CaptureScreen {
                 .as_ref()
                 .is_none_or(|b| b.as_raw() != r.image.as_raw())
         };
-        let mut changed = differs(&prev);
+        // When the action's first effect showed up, and since when the screen
+        // has been still.
+        let mut changed_at = differs(&prev).then_some(prev.at);
+        let mut still_since = prev.at;
         loop {
             let now = Instant::now();
             if now >= deadline {
@@ -408,9 +454,21 @@ impl CaptureScreen {
                 // The thread stalled for a whole step: capture directly.
                 None => self.grab_now()?,
             };
-            changed = changed || differs(&cur);
+            if changed_at.is_none() && differs(&cur) {
+                changed_at = Some(cur.at);
+                still_since = cur.at;
+            }
             let still = diff(&prev.thumb, &cur.thumb) <= threshold;
-            if still && (changed || Instant::now() >= quiet_until) {
+            if !still {
+                still_since = cur.at;
+            }
+            // An app that took a while to react is busy: LibreOffice shows a
+            // dialog's frame first and draws its contents a moment later. Then
+            // wait for a longer stillness.
+            let slow =
+                changed_at.is_some_and(|t| t.saturating_duration_since(entry) >= SLOW_REACTION);
+            let long_enough = !slow || cur.at.saturating_duration_since(still_since) >= SLOW_STILL;
+            if still && long_enough && (changed_at.is_some() || Instant::now() >= quiet_until) {
                 return self.encode(&cur);
             }
             prev = cur;
@@ -423,6 +481,10 @@ impl CaptureScreen {
 const BEFORE_MAX_AGE: Duration = Duration::from_secs(30);
 /// How long `settled` waits for an action's first visible effect.
 const QUIET_WAIT: Duration = Duration::from_millis(900);
+/// An action whose first effect shows up this late hit a busy app...
+const SLOW_REACTION: Duration = Duration::from_millis(250);
+/// ...so its screen must then stay still this long before it counts as settled.
+const SLOW_STILL: Duration = Duration::from_millis(250);
 
 /// How a frame is encoded for the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -14,9 +14,11 @@ use tokio::sync::oneshot;
 
 use crate::{glide_path, to_enigo_key};
 
-/// Sent back to back by default: every app measured types doubled letters fine
-/// (see docs/benchmarks.md).
-pub const DEFAULT_REPEAT_KEY_GAP_MS: u32 = 0;
+/// The pause before pressing the same key twice in a row. LibreOffice (VCL)
+/// drops the second of two identical presses that share a millisecond, as if
+/// it were auto-repeat: "aa bbb" came out "a b". 1 ms fixes it; 2 ms for
+/// margin, paid only on doubled letters (see docs/benchmarks.md).
+pub const DEFAULT_REPEAT_KEY_GAP_MS: u32 = 2;
 /// Paced typing: the pause after each key, and the least time between two
 /// presses of the same key.
 const PACED_GAP: Duration = Duration::from_millis(15);

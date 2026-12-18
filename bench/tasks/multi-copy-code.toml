@@ -1,0 +1,25 @@
+id = "multi-copy-code"
+title = "Copy a code from a document into a dialog"
+app = "mousepad"
+tags = ["multi-app", "clipboard"]
+instruction = "Copy the activation code from the open text file into the Activate dialog and confirm it."
+window = "Activate"
+timeout_s = 150
+setup = '''
+cat > license.txt <<'T'
+Thank you for your purchase.
+
+Your activation code is: QX7-29ZD-PL4M-8RTA
+
+Keep this message for your records.
+T
+mousepad license.txt &
+sleep 1.5
+zenity --entry --title="Activate" --text="Enter your activation code" --width=420 > code.out 2>/dev/null &
+'''
+check = '''
+[ "$(cat code.out)" = QX7-29ZD-PL4M-8RTA ]
+'''
+oracle = '''
+echo QX7-29ZD-PL4M-8RTA > code.out
+'''

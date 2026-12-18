@@ -1,0 +1,19 @@
+id = "files-sort-photos"
+title = "Make a folder and move the photos into it"
+app = "pcmanfm"
+tags = ["files", "long"]
+instruction = "In the open file manager, create a folder named Photos here and move all the .jpg files into it."
+window = "Camera"
+timeout_s = 180
+setup = '''
+mkdir Camera
+for f in IMG_001.jpg IMG_002.jpg IMG_003.jpg notes.txt video.mp4; do echo "$f" > "Camera/$f"; done
+pcmanfm "$TASK_DIR/Camera" &
+'''
+check = '''
+for i in 1 2 3; do test -f Camera/Photos/IMG_00$i.jpg || exit 1; done
+! ls Camera/*.jpg >/dev/null 2>&1 && test -f Camera/notes.txt && test -f Camera/video.mp4
+'''
+oracle = '''
+mkdir Camera/Photos && mv Camera/*.jpg Camera/Photos/
+'''

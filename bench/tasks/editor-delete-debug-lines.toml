@@ -1,0 +1,28 @@
+id = "editor-delete-debug-lines"
+title = "Remove the debug lines from a log"
+app = "mousepad"
+tags = ["editor"]
+instruction = "In the open editor, delete every line that contains DEBUG, keep all the other lines in order, and save."
+window = "app.log - Mousepad"
+timeout_s = 150
+setup = '''
+cat > app.log <<'T'
+09:00 INFO server started
+09:01 DEBUG cache warmed in 12ms
+09:02 INFO user ana logged in
+09:02 DEBUG session id 4f2a
+09:05 WARN disk 81% full
+09:06 DEBUG gc pause 3ms
+09:07 INFO backup finished
+T
+mousepad app.log &
+'''
+check = '''
+python3 - <<'PY'
+lines = [l for l in open("app.log").read().split("\n") if l.strip()]
+assert lines == ["09:00 INFO server started", "09:02 INFO user ana logged in", "09:05 WARN disk 81% full", "09:07 INFO backup finished"], lines
+PY
+'''
+oracle = '''
+sed -i '/DEBUG/d' app.log
+'''

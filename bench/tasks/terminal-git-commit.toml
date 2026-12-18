@@ -1,0 +1,20 @@
+id = "terminal-git-commit"
+title = "Commit a change with git"
+app = "xterm"
+tags = ["terminal", "developer"]
+instruction = "The open terminal is in a git repository with one changed file. Commit the change with the message: fix typo"
+window = "Swoop terminal"
+timeout_s = 120
+setup = '''
+mkdir project && cd project
+git init -q && git config user.email bench@example.com && git config user.name Bench
+echo 'print("helo")' > app.py && git add . && git commit -qm first
+echo 'print("hello")' > app.py
+xterm -T 'Swoop terminal' -xrm 'XTerm*allowTitleOps: false' -fa Monospace -fs 13 -geometry 100x30 &
+'''
+check = '''
+cd project && [ "$(git log -1 --pretty=%s)" = "fix typo" ] && git diff --quiet HEAD && [ "$(git rev-list --count HEAD)" = 2 ]
+'''
+oracle = '''
+cd project && git commit -qam "fix typo"
+'''

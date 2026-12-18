@@ -1,0 +1,25 @@
+id = "terminal-fix-links"
+title = "Rewrite links in a file"
+app = "xterm"
+tags = ["terminal"]
+instruction = "Using the open terminal, change every link in links.txt that starts with http:// so it starts with https:// instead, keeping the rest of the file the same."
+window = "Swoop terminal"
+timeout_s = 120
+setup = '''
+cat > links.txt <<'T'
+http://example.com/docs
+http://example.org/blog
+https://already.secure.net
+http://swoop.dev/download
+T
+xterm -T 'Swoop terminal' -xrm 'XTerm*allowTitleOps: false' -fa Monospace -fs 13 -geometry 100x30 &
+'''
+check = '''
+python3 - <<'PY'
+lines = open("links.txt").read().split()
+assert lines == ["https://example.com/docs", "https://example.org/blog", "https://already.secure.net", "https://swoop.dev/download"], lines
+PY
+'''
+oracle = '''
+sed -i 's#^http://#https://#' links.txt
+'''

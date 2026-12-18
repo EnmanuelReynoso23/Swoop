@@ -1,0 +1,32 @@
+id = "lo-calc-csv-total"
+title = "Total a CSV column in LibreOffice Calc, through its import dialog"
+app = "soffice"
+tags = ["office", "spreadsheet", "long"]
+instruction = "The spreadsheet program is opening budget.csv (accept the import settings if it asks). Put the total of the amount column in cell B7 and save the file, keeping the CSV format."
+window = "budget.csv"
+timeout_s = 300
+setup = '''
+printf 'category,amount\nrent,950\nfood,420\ntransport,130\ninternet,45\nphone,30\n' > budget.csv
+mkdir -p lo/user
+cat > lo/user/registrymodifications.xcu <<'XCU'
+<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="FirstRun" oor:op="fuse"><value>false</value></prop></item>
+<item oor:path="/org.openoffice.Setup/Office"><prop oor:name="ooSetupInstCompleted" oor:op="fuse"><value>true</value></prop></item>
+</oor:items>
+XCU
+soffice "-env:UserInstallation=file://$TASK_DIR/lo" --calc --norestore --nologo budget.csv &
+'''
+check = '''
+python3 - <<'PY'
+import csv
+rows = list(csv.reader(open("budget.csv")))
+assert rows[0][:2] == ["category", "amount"] and rows[1][:2] == ["rent", "950"], rows[:2]
+assert len(rows) >= 7, rows
+assert abs(float(rows[6][1]) - 1575) < 1e-6, rows[6]
+PY
+'''
+oracle = '''
+echo ',1575' >> budget.csv
+'''

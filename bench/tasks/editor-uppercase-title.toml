@@ -1,0 +1,20 @@
+id = "editor-uppercase-title"
+title = "Capitalize a title line"
+app = "mousepad"
+tags = ["editor"]
+instruction = "In the open editor, change the first line to all capital letters (QUARTERLY REPORT), leave the rest as it is, and save."
+window = "report.txt - Mousepad"
+timeout_s = 120
+setup = '''
+printf 'quarterly report\n\nSales grew 12%% this quarter.\nCosts stayed flat.\n' > report.txt
+mousepad report.txt &
+'''
+check = '''
+python3 - <<'PY'
+lines = open("report.txt").read().rstrip("\n").split("\n")
+assert lines == ["QUARTERLY REPORT", "", "Sales grew 12% this quarter.", "Costs stayed flat."], lines
+PY
+'''
+oracle = '''
+sed -i '1s/.*/QUARTERLY REPORT/' report.txt
+'''

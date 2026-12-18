@@ -1,0 +1,17 @@
+id = "terminal-sum-numbers"
+title = "Add up a column of numbers"
+app = "xterm"
+tags = ["terminal", "reasoning"]
+instruction = "Using the open terminal, add up the numbers in numbers.txt and write only the total into total.txt."
+window = "Swoop terminal"
+timeout_s = 120
+setup = '''
+printf '%s\n' 17 42 8 133 76 5 250 19 64 91 3 27 > numbers.txt
+xterm -T 'Swoop terminal' -xrm 'XTerm*allowTitleOps: false' -fa Monospace -fs 13 -geometry 100x30 &
+'''
+check = '''
+[ "$(tr -d '[:space:]' < total.txt)" = 735 ]
+'''
+oracle = '''
+awk '{s+=$1} END {print s}' numbers.txt > total.txt
+'''

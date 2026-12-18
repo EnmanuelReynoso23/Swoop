@@ -74,9 +74,12 @@ Claude Code or Claude Desktop is the brain; Swoop gives it eyes and hands:
 claude mcp add swoop -- ~/.local/bin/swoop mcp
 ```
 
-Tools: `screenshot` (the image plus the numbered element list), `click` (by `element`
-number or x/y), `type_text`, `press_keys`, `scroll`, `drag`, `move_mouse`, `wait`.
-Every action returns the screen as it is afterwards. Swoop's safety policy still
+Tools: `screenshot` (the image plus the numbered element list), `zoom` (part of the
+screen at full resolution, for small text), `click` (by `element` number or x/y),
+`type_text`, `press_keys`, `scroll`, `drag`, `move_mouse`, `wait`, and `batch` (several
+of those in one call, the screen once at the end: fewer round trips). Every action
+returns the screen as it is afterwards. It speaks MCP 2026-07-28 (stateless, with
+`server/discover`) and the earlier versions. Swoop's safety policy still
 applies: blocked actions never run, and actions it wants reviewed come back asking
 Claude to get your OK in the chat first. Esc twice stops it. In Claude Desktop, add
 `{"mcpServers": {"swoop": {"command": "/home/you/.local/bin/swoop", "args": ["mcp"]}}}`

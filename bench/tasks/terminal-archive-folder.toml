@@ -1,0 +1,18 @@
+id = "terminal-archive-folder"
+title = "Make a compressed archive of a folder"
+app = "xterm"
+tags = ["terminal"]
+instruction = "Using the open terminal, make a gzip-compressed tar archive named photos.tar.gz that contains the photos folder."
+window = "Swoop terminal"
+timeout_s = 120
+setup = '''
+mkdir photos
+for f in beach mountain city forest; do echo "$f" > "photos/$f.jpg"; done
+xterm -T 'Swoop terminal' -xrm 'XTerm*allowTitleOps: false' -fa Monospace -fs 13 -geometry 100x30 &
+'''
+check = '''
+[ "$(tar -tzf photos.tar.gz 2>/dev/null | grep -c 'photos/.*\.jpg$')" -eq 4 ]
+'''
+oracle = '''
+tar -czf photos.tar.gz photos
+'''
