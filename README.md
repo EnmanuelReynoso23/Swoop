@@ -74,8 +74,20 @@ allow subscription logins in third-party apps.
 
 ## Get started
 
-Swoop is new. There are no installers yet, so build it from source. You need
-[Rust](https://rustup.rs) 1.85+ and, for the desktop app, [Node.js](https://nodejs.org) 20+.
+**Linux, in one command** (Debian/Ubuntu, Fedora, Arch). It installs what is
+missing, builds the `swoop` command and the desktop app, installs both, and runs
+`swoop doctor`:
+
+```bash
+scripts/install-linux.sh            # add --cli-only for just the command
+```
+
+Ready-made packages (`.deb`, AppImage and the `swoop` command) are built on every
+push: open **Actions › Linux packages** and download `swoop-linux-x86_64`. En
+español: [docs/es/linux.md](docs/es/linux.md).
+
+To build by hand, or on macOS and Windows, you need [Rust](https://rustup.rs)
+1.85+ and, for the desktop app, [Node.js](https://nodejs.org) 20.19+.
 
 **Linux** also needs a few system libraries (Debian/Ubuntu names):
 

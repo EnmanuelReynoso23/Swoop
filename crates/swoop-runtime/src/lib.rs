@@ -345,6 +345,20 @@ pub struct Check {
 /// Check everything Swoop needs: screen capture, input, the takeover monitor and the model.
 pub fn doctor(settings: &Settings) -> Vec<Check> {
     let mut checks = Vec::new();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let session = session_check(
+            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            std::env::var("DISPLAY").ok().as_deref(),
+        );
+        let headless = session.detail.starts_with("no graphical session");
+        checks.push(session);
+        // Without a screen, the capture and input checks only repeat that.
+        if headless {
+            checks.push(model_check(settings));
+            return checks;
+        }
+    }
     let factory = XcapGrabber::factory(settings.monitor);
     checks.push(match CaptureScreen::probe(&factory) {
         Ok(r) => Check {
@@ -390,7 +404,42 @@ pub fn doctor(settings: &Settings) -> Vec<Check> {
             },
         },
     );
-    checks.push(match swoop_providers::build(&settings.provider_spec()) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    checks.push(match swoop_input::x11::X11Typer::connect() {
+        Ok(_) => Check {
+            name: "fast typing (XTest)",
+            ok: true,
+            detail: "ready".into(),
+        },
+        Err(e) => Check {
+            name: "fast typing (XTest)",
+            ok: false,
+            detail: format!("{e} (Swoop falls back to slower typing)"),
+        },
+    });
+    if settings.accessibility {
+        checks.push(accessibility_check());
+    }
+    checks.push(model_check(settings));
+    if let Some(spec) = settings.grounder_spec() {
+        checks.push(match swoop_providers::build_grounder(&spec) {
+            Ok(g) => Check {
+                name: "grounding model",
+                ok: true,
+                detail: g.id(),
+            },
+            Err(e) => Check {
+                name: "grounding model",
+                ok: false,
+                detail: e.to_string(),
+            },
+        });
+    }
+    checks
+}
+
+fn model_check(settings: &Settings) -> Check {
+    match swoop_providers::build(&settings.provider_spec()) {
         Ok(r) => Check {
             name: "model",
             ok: true,
@@ -401,8 +450,75 @@ pub fn doctor(settings: &Settings) -> Vec<Check> {
             ok: false,
             detail: e.to_string(),
         },
-    });
-    checks
+    }
+}
+
+/// Which display server Swoop runs on. Wayland gets the way to full support.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn session_check(wayland: Option<&str>, display: Option<&str>) -> Check {
+    let name = "session";
+    match (wayland.filter(|w| !w.is_empty()), display.filter(|d| !d.is_empty())) {
+        (Some(_), _) => Check {
+            name,
+            ok: false,
+            detail: "Wayland: Swoop can only see and control X11 (XWayland) windows for now. \
+                     For full control, log out and choose \"Ubuntu on Xorg\" (or \"GNOME on Xorg\", \
+                     \"Plasma (X11)\") on the login screen"
+                .into(),
+        },
+        (None, Some(d)) => Check {
+            name,
+            ok: true,
+            detail: format!("X11 ({d})"),
+        },
+        (None, None) => Check {
+            name,
+            ok: false,
+            detail: "no graphical session: $DISPLAY is not set".into(),
+        },
+    }
+}
+
+/// Connect to the accessibility bus and count the active window's elements.
+fn accessibility_check() -> Check {
+    let name = "screen elements";
+    let probe = std::thread::spawn(|| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                let a = swoop_a11y::connect(false).await?;
+                // No window to read (or one without elements) is fine here.
+                Ok::<_, String>(a.snapshot().await.map(|e| e.len()).unwrap_or(0))
+            })
+            .await
+            .map_err(|_| "the accessibility bus did not answer".to_string())?
+        })
+    })
+    .join()
+    .unwrap_or_else(|_| Err("the accessibility check crashed".into()));
+    match probe {
+        Ok(n) if n > 0 => Check {
+            name,
+            ok: true,
+            detail: format!("ready: {n} elements in the active window (AT-SPI)"),
+        },
+        Ok(_) => Check {
+            name,
+            ok: true,
+            detail: "connected; the active window lists no elements (Swoop then works from pixels)"
+                .into(),
+        },
+        Err(e) => Check {
+            name,
+            ok: false,
+            detail: format!(
+                "{e}. Swoop works from pixels without it; install at-spi2-core to click elements exactly"
+            ),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -410,6 +526,15 @@ mod tests {
     use super::*;
     use swoop_core::testing::{FakeScreen, RecordingUi};
     use swoop_core::Rect;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_doctor_explains_wayland() {
+        assert!(session_check(None, Some(":0")).ok);
+        let w = session_check(Some("wayland-0"), Some(":0"));
+        assert!(!w.ok && w.detail.contains("Xorg"), "{}", w.detail);
+        assert!(!session_check(None, None).ok);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn starts_and_reports_provider_errors_on_reconfigure() {

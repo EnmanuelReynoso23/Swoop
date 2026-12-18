@@ -31,7 +31,7 @@
       "icons/icon.ico"
     ],
     "linux": {
-      "deb": { "depends": ["libxdo3"] }
+      "deb": { "depends": ["libxdo3", "libgbm1"], "recommends": ["at-spi2-core"] }
     }
   }
 }
