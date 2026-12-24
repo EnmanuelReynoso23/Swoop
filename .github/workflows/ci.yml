@@ -121,7 +121,7 @@ jobs:
             libxdo-dev libxtst-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev \
             libpipewire-0.3-dev libgbm-dev libegl-dev libwayland-dev \
             xvfb x11-utils xdotool wmctrl xclip openbox python3-tk python3-pil \
-            mousepad galculator pcmanfm gnumeric xterm x11-xkb-utils \
+            mousepad galculator pcmanfm gnumeric xterm x11-xkb-utils zenity \
             dbus at-spi2-core python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0
       - name: Pipeline stages (with the accessibility tree)
         run: bench/run.sh micro --a11y -o bench-results/micro.json
