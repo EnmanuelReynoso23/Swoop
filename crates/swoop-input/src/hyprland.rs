@@ -68,8 +68,7 @@ fn log(e: impl std::fmt::Display) -> InputError {
 impl HyprlandInput {
     pub fn connect() -> Result<Self, String> {
         let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
-        let (globals, queue) =
-            registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
+        let (globals, queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
         let qh = queue.handle();
         let manager: PointerManager = globals
             .bind(&qh, 1..=2, ())
