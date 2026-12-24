@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use swoop_capture::{CaptureScreen, XcapGrabber};
+use swoop_capture::{screen_grabber, CaptureScreen};
 use swoop_core::{
     Accessibility, Action, Control, CoordMode, ElementList, Executor, Frame, Platform, Point,
     Policy, Rect, Screen, UiElement, Verdict,
@@ -29,6 +29,7 @@ use swoop_core::{
 use swoop_input::{spawn_monitor, EnigoExecutor, InputConfig, MonitorConfig};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use crate::secret;
 use crate::{capture_config, policy, Settings};
 
 const PROTOCOL_VERSIONS: &[&str] = &[
@@ -102,6 +103,8 @@ struct Server {
     control: Arc<Control>,
     platform: Platform,
     settle: Duration,
+    /// The password manager command behind `fill_secret`; empty when not set up.
+    secret_command: Vec<String>,
     /// The latest screenshot's geometry and elements, without its image:
     /// what coordinates and element numbers in the next call refer to.
     last: tokio::sync::Mutex<Option<Frame>>,
@@ -110,7 +113,7 @@ struct Server {
 
 impl Server {
     async fn start(s: &Settings) -> Result<Server, String> {
-        let factory = XcapGrabber::factory(s.monitor);
+        let factory = screen_grabber(s.monitor);
         CaptureScreen::probe(&factory).map_err(|e| format!("cannot capture the screen: {e}"))?;
         let capture = Arc::new(CaptureScreen::new(capture_config(s), factory));
         let screen: Arc<dyn Screen> = capture.clone();
@@ -147,6 +150,7 @@ impl Server {
             control,
             platform: Platform::current(),
             settle: s.settle_timeout(),
+            secret_command: s.secret_command.clone(),
             last: tokio::sync::Mutex::new(None),
             _monitor: monitor,
         })
@@ -197,7 +201,10 @@ impl Server {
                 }),
             ),
             "ping" => ok(id, json!({})),
-            "tools/list" => ok(id, json!({ "tools": tools() })),
+            "tools/list" => ok(
+                id,
+                json!({ "tools": tools(!self.secret_command.is_empty()) }),
+            ),
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or("").to_string();
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -232,7 +239,12 @@ impl Server {
         if name == "screenshot" {
             return self.look(false, "").await.map_err(text);
         }
-        if !matches!(name, "zoom" | "batch") && !ACTIONS.contains(&name) {
+        let known = match name {
+            "zoom" | "batch" => true,
+            "fill_secret" => !self.secret_command.is_empty(),
+            _ => ACTIONS.contains(&name),
+        };
+        if !known {
             return Err(text(format!("unknown tool {name:?}")));
         }
         if self.control.is_cancelled() {
@@ -258,6 +270,17 @@ impl Server {
         match name {
             "zoom" => self.zoom(&frame, &args).map_err(text),
             "batch" => self.batch(&frame, &args).await,
+            "fill_secret" => {
+                let done = self.fill_secret(&args, &frame).await;
+                let failed = done.is_err();
+                let note = done.unwrap_or_else(|e| e);
+                let content = self.look(true, &note).await.map_err(text)?;
+                if failed {
+                    Err(content)
+                } else {
+                    Ok(content)
+                }
+            }
             _ => {
                 let action = self.prepare(name, args, &frame).await.map_err(text)?;
                 let done = self.run(&action).await;
@@ -318,6 +341,38 @@ impl Server {
             )),
             Verdict::Confirm(_) => Ok(action),
         }
+    }
+
+    /// Have the password manager type a saved login into a field. The secret goes
+    /// from it to the field: Swoop and the model never see it.
+    async fn fill_secret(&self, args: &Value, frame: &Frame) -> Result<String, String> {
+        let request = secret::Request::parse(args)?;
+        let list = frame.elements.as_deref();
+        let at = match args.get("element").and_then(element_id) {
+            Some(id) => list
+                .and_then(|l| l.get(id))
+                .ok_or_else(|| {
+                    format!("element {id} is not on the latest screen; take a screenshot")
+                })?
+                .center(),
+            None => match (args["x"].as_f64(), args["y"].as_f64()) {
+                (Some(x), Some(y)) => frame.to_screen(Point::new(x, y), CoordMode::Pixels),
+                _ => return Err("fill_secret needs the field: element, or x and y".into()),
+            },
+        };
+        let (x, y) = at.rounded();
+        // Typed anywhere else, a password would be readable on the screen.
+        if request.is_password()
+            && list.is_some_and(|l| {
+                !l.elements
+                    .iter()
+                    .any(|e| e.password && e.rect.contains(x, y))
+            })
+        {
+            return Err("Not done: that is not a password field.".into());
+        }
+        self.screen.mark_before();
+        secret::run(&self.secret_command, &request, (x, y), &self.control).await
     }
 
     /// Do one prepared action. The text says what happened.
@@ -474,7 +529,7 @@ impl Server {
 }
 
 /// The tools offered to the client: `screenshot` and the agent's input tools.
-fn tools() -> Vec<Value> {
+fn tools(secrets: bool) -> Vec<Value> {
     let mut list = vec![json!({
         "name": "screenshot",
         "description": "See the screen now: an image plus, when the app exposes it, a numbered list \
@@ -537,6 +592,9 @@ fn tools() -> Vec<Value> {
         },
         "annotations": {"readOnlyHint": false, "destructiveHint": false},
     }));
+    if secrets {
+        list.push(secret::tool());
+    }
     list
 }
 
@@ -596,7 +654,7 @@ mod tests {
 
     #[test]
     fn offers_a_screenshot_and_the_input_tools() {
-        let names: Vec<String> = tools()
+        let names: Vec<String> = tools(false)
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
@@ -605,7 +663,10 @@ mod tests {
             assert!(names.iter().any(|n| n == a), "{a} missing");
         }
         assert!(!names.iter().any(|n| n == "done" || n == "say"));
-        let click = tools().into_iter().find(|t| t["name"] == "click").unwrap();
+        let click = tools(false)
+            .into_iter()
+            .find(|t| t["name"] == "click")
+            .unwrap();
         assert!(click["inputSchema"]["properties"]["element"].is_object());
         assert!(click["inputSchema"]["properties"]["confirmed"].is_object());
         assert!(names.iter().any(|n| n == "zoom"));

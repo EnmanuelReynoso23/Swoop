@@ -32,7 +32,7 @@ Linux packages**, abre la última ejecución y descarga `swoop-linux-x86_64`. Tr
 
 ## 2. X11 o Wayland
 
-Swoop controla todo en **X11**. En **Wayland** (lo normal en Ubuntu y Fedora
+Swoop controla todo en **X11** y en **Hyprland**. En los demás escritorios **Wayland** (lo normal en Ubuntu y Fedora
 recientes) solo puede ver y manejar las ventanas que corren sobre XWayland.
 
 Para usarlo completo, cierra sesión. En la pantalla de inicio de sesión, toca el
@@ -46,9 +46,24 @@ engranaje y elige **"Ubuntu on Xorg"** (o "GNOME on Xorg", o "Plasma (X11)").
 sudo pacman -S plasma-x11-session
 ```
 
-Después cierra sesión y, en la pantalla de inicio, elige **"Plasma (X11)"**. Con
-GNOME o Hyprland no hay sesión X11: ahí Swoop necesita soporte de Wayland, que
-todavía no está hecho.
+Después cierra sesión y, en la pantalla de inicio, elige **"Plasma (X11)"**.
+
+**En Hyprland** no hay que cambiar de sesión. Hace falta esto:
+
+```bash
+sudo pacman -S grim
+sudo usermod -aG input $USER    # después cierra sesión y vuelve a entrar
+```
+
+El grupo `input` es para que Swoop note cuando mueves el mouse o presionas Esc dos
+veces. Del teclado solo mira la tecla Esc.
+
+Chrome y Chromium muestran los elementos de las páginas solo si arrancan con esta
+opción. En Arch, ponla en `~/.config/chrome-flags.conf`:
+
+```
+--force-renderer-accessibility=form-controls
+```
 
 ## 3. Conectar una IA
 
@@ -85,6 +100,17 @@ vueltas, más rápido. Claude Code te pide permiso para cada
 herramienta la primera vez. Las reglas de seguridad de Swoop siguen activas:
 lo peligroso se bloquea y lo delicado (contraseñas, enviar, pagar) vuelve
 como "pídele permiso a la persona". Esc dos veces lo detiene.
+
+**Entrar a tus cuentas sin enseñar la clave.** Si tu gestor de contraseñas tiene un
+comando que escribe la clave en un campo, ponlo en `~/.config/swoop/config.toml`:
+
+```toml
+secret_command = ["mi-boveda", "poner", "{entry}", "{field}", "--en", "{x},{y}"]
+```
+
+Aparece la herramienta `fill_secret`. La IA dice qué cuenta y qué campo (`username`,
+`password` o `code`), y tu gestor escribe el valor; ni Swoop ni la IA lo ven. El
+comando debe comprobar que la página es la de esa cuenta y no imprimir nunca la clave.
 
 En Claude Desktop, agrégalo en su archivo de configuración de MCP:
 
@@ -142,7 +168,7 @@ Si tienes GPU, un modelo local chico puede encontrar lo que la lista no tiene. M
 
 | Problema | Solución |
 |---|---|
-| `swoop doctor` marca ✗ en *session* | Estás en Wayland: entra con "Ubuntu on Xorg". |
+| `swoop doctor` marca ✗ en *session* | Estás en Wayland sin Hyprland: entra con "Ubuntu on Xorg". |
 | ✗ en *model* | Falta la clave: `swoop key gemini` (o la de tu proveedor). |
 | ✗ en *screen elements* | Instala `at-spi2-core`. Swoop igual funciona con píxeles. |
 | `swoop: command not found` | Agrega `~/.local/bin` al PATH. En fish (lo normal en CachyOS): `fish_add_path ~/.local/bin`. En bash: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc` |

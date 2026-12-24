@@ -5,13 +5,14 @@
 //! monitor. The CLI and the desktop app are thin layers on top of [`Runtime`].
 
 pub mod mcp;
+mod secret;
 pub mod settings;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use swoop_capture::{CaptureConfig, CaptureScreen, XcapGrabber};
+use swoop_capture::{screen_grabber, CaptureConfig, CaptureScreen};
 use swoop_core::testing::RecordingExecutor;
 use swoop_core::{
     Agent, AgentConfig, AgentStatus, Control, Executor, Platform, Screen, TaskTrace, Ui,
@@ -160,7 +161,7 @@ fn capture_config(s: &Settings) -> CaptureConfig {
 impl Runtime {
     /// Start with the real screen. Must be called inside a multi-threaded Tokio runtime.
     pub fn start(settings: &Settings, ui: Arc<dyn Ui>, mode: Mode) -> Result<Runtime, String> {
-        let factory = XcapGrabber::factory(settings.monitor);
+        let factory = screen_grabber(settings.monitor);
         let rect = CaptureScreen::probe(&factory).map_err(|e| {
             format!(
                 "cannot capture the screen: {e}.{}",
@@ -351,6 +352,7 @@ pub fn doctor(settings: &Settings) -> Vec<Check> {
         let session = session_check(
             std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
             std::env::var("DISPLAY").ok().as_deref(),
+            swoop_hyprland::available(),
         );
         let headless = session.detail.starts_with("no graphical session");
         checks.push(session);
@@ -360,7 +362,7 @@ pub fn doctor(settings: &Settings) -> Vec<Check> {
             return checks;
         }
     }
-    let factory = XcapGrabber::factory(settings.monitor);
+    let factory = screen_grabber(settings.monitor);
     checks.push(match CaptureScreen::probe(&factory) {
         Ok(r) => Check {
             name: "screen capture",
@@ -373,23 +375,18 @@ pub fn doctor(settings: &Settings) -> Vec<Check> {
             detail: e,
         },
     });
-    checks.push(
-        match enigo::Enigo::new(&enigo::Settings {
-            open_prompt_to_get_permissions: false,
-            ..Default::default()
-        }) {
-            Ok(_) => Check {
-                name: "mouse & keyboard",
-                ok: true,
-                detail: "ready".into(),
-            },
-            Err(e) => Check {
-                name: "mouse & keyboard",
-                ok: false,
-                detail: e.to_string(),
-            },
+    checks.push(match swoop_input::probe() {
+        Ok(()) => Check {
+            name: "mouse & keyboard",
+            ok: true,
+            detail: "ready".into(),
         },
-    );
+        Err(e) => Check {
+            name: "mouse & keyboard",
+            ok: false,
+            detail: e,
+        },
+    });
     let control = Control::new();
     checks.push(
         match spawn_monitor(control, MonitorConfig::default(), |_| {}) {
@@ -406,18 +403,20 @@ pub fn doctor(settings: &Settings) -> Vec<Check> {
         },
     );
     #[cfg(all(unix, not(target_os = "macos")))]
-    checks.push(match swoop_input::x11::X11Typer::connect() {
-        Ok(_) => Check {
-            name: "fast typing (XTest)",
-            ok: true,
-            detail: "ready".into(),
-        },
-        Err(e) => Check {
-            name: "fast typing (XTest)",
-            ok: false,
-            detail: format!("{e} (Swoop falls back to slower typing)"),
-        },
-    });
+    if !swoop_hyprland::available() {
+        checks.push(match swoop_input::x11::X11Typer::connect() {
+            Ok(_) => Check {
+                name: "fast typing (XTest)",
+                ok: true,
+                detail: "ready".into(),
+            },
+            Err(e) => Check {
+                name: "fast typing (XTest)",
+                ok: false,
+                detail: format!("{e} (Swoop falls back to slower typing)"),
+            },
+        });
+    }
     if settings.accessibility {
         checks.push(accessibility_check());
     }
@@ -456,13 +455,18 @@ fn model_check(settings: &Settings) -> Check {
 
 /// Which display server Swoop runs on. Wayland gets the way to full support.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn session_check(wayland: Option<&str>, display: Option<&str>) -> Check {
+fn session_check(wayland: Option<&str>, display: Option<&str>, hyprland: bool) -> Check {
     let name = "session";
     match (wayland.filter(|w| !w.is_empty()), display.filter(|d| !d.is_empty())) {
+        (Some(_), _) if hyprland => Check {
+            name,
+            ok: true,
+            detail: "Wayland (Hyprland)".into(),
+        },
         (Some(_), _) => Check {
             name,
             ok: false,
-            detail: "Wayland: Swoop can only see and control X11 (XWayland) windows for now. \
+            detail: "Wayland: outside Hyprland, Swoop can only see and control X11 (XWayland) windows for now. \
                      For full control, log out and choose \"Ubuntu on Xorg\" (or \"GNOME on Xorg\", \
                      \"Plasma (X11)\") on the login screen"
                 .into(),
@@ -531,10 +535,11 @@ mod tests {
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn the_doctor_explains_wayland() {
-        assert!(session_check(None, Some(":0")).ok);
-        let w = session_check(Some("wayland-0"), Some(":0"));
+        assert!(session_check(None, Some(":0"), false).ok);
+        let w = session_check(Some("wayland-0"), Some(":0"), false);
         assert!(!w.ok && w.detail.contains("Xorg"), "{}", w.detail);
-        assert!(!session_check(None, None).ok);
+        assert!(session_check(Some("wayland-1"), Some(":0"), true).ok);
+        assert!(!session_check(None, None, false).ok);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

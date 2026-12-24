@@ -149,10 +149,32 @@ override it: `SWOOP_PROVIDER`, `SWOOP_MODEL`, `SWOOP_BASE_URL`, `SWOOP_LANGUAGE`
   Recording** and **Accessibility**.
 - **Windows:** Windows does not let a normal app control apps running as
   administrator. Run Swoop as administrator for those.
-- **Linux:** X11 works fully. Wayland is experimental (capture through PipeWire,
-  input through libei). The overlay cannot be hidden from screen capture on Linux, so
+- **Linux:** X11 works fully, and so does **Hyprland** on Wayland (it needs `grim`
+  and your user in the `input` group; see [below](#hyprland)). On other Wayland
+  desktops Swoop only controls XWayland windows. The overlay cannot be hidden from screen capture on Linux, so
   the model is told to ignore Swoop's own panel. Without a compositing window
   manager, the overlay becomes a small status window.
+
+### Hyprland
+
+Swoop captures with `grim`, moves the pointer and types through the compositor's
+virtual pointer and keyboard, and reads `/dev/input` so that moving the mouse or
+pressing Esc twice still stops it (it looks only at Esc and the mouse buttons).
+Chromium and Chrome list a page's elements only when started with
+`--force-renderer-accessibility=form-controls`.
+
+### Signing in without showing the password
+
+`swoop mcp` can have your password manager type a login, so the model never sees it.
+Set the command in `config.toml` and the `fill_secret` tool appears:
+
+```toml
+secret_command = ["my-vault", "type", "{entry}", "{field}", "--at", "{x},{y}"]
+```
+
+`{field}` is `username`, `password` or `code`, and `{x},{y}` is the field on the
+screen. The command types the secret itself. It must check that the page belongs to
+the entry, and never print the secret: its last error line is shown to the model.
 
 ## Status
 

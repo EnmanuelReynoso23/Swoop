@@ -18,6 +18,11 @@ device_query.workspace = true
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { workspace = true, features = ["xtest", "xkb"] }
 xkeysym.workspace = true
+swoop-hyprland.workspace = true
+wayland-client.workspace = true
+wayland-protocols-wlr.workspace = true
+wayland-protocols-misc.workspace = true
+rustix.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

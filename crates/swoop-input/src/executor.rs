@@ -52,6 +52,45 @@ impl Default for InputConfig {
     }
 }
 
+/// Something that moves the mouse and presses keys.
+trait Device: Keyboard + Mouse {}
+impl<T: Keyboard + Mouse> Device for T {}
+
+/// Open this session's mouse and keyboard, and the fast X11 typer where it applies.
+fn open_device(cfg: &InputConfig) -> Result<(Box<dyn Device>, Option<Typer>), String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if swoop_hyprland::available() {
+        let d = crate::hyprland::HyprlandInput::connect()
+            .map_err(|e| format!("cannot control mouse and keyboard: {e}"))?;
+        return Ok((Box::new(d), None));
+    }
+    // enigo asks the X server to wait this long before every mouse button press
+    // and release (its default, 12 ms, delayed each click by as much). Text goes
+    // through our own XTest typer.
+    let settings = Settings {
+        linux_delay: 0,
+        ..Settings::default()
+    };
+    let enigo = Enigo::new(&settings).map_err(|e| {
+        format!("cannot control mouse and keyboard: {e}. On macOS, allow Swoop in System Settings › Privacy & Security › Accessibility.")
+    })?;
+    Ok((Box::new(enigo), typer(cfg)))
+}
+
+/// Can Swoop control this session's mouse and keyboard? Sends nothing.
+pub fn probe() -> Result<(), String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if swoop_hyprland::available() {
+        return crate::hyprland::HyprlandInput::connect().map(|_| ());
+    }
+    Enigo::new(&Settings {
+        open_prompt_to_get_permissions: false,
+        ..Settings::default()
+    })
+    .map(|_| ())
+    .map_err(err)
+}
+
 struct Job {
     action: Action,
     reply: oneshot::Sender<Result<ExecReport, String>>,
@@ -67,21 +106,18 @@ impl EnigoExecutor {
         thread::Builder::new()
             .name("swoop-input".into())
             .spawn(move || {
-                // enigo asks the X server to wait this long before every mouse
-                // button press and release (its default, 12 ms, delayed each click by
-                // as much). Text goes through our own XTest typer.
-                let settings = Settings {
-                    linux_delay: 0,
-                    ..Settings::default()
-                };
-                let mut typer = typer(&cfg);
-                let mut enigo = Enigo::new(&settings).map_err(|e| {
-                    format!("cannot control mouse and keyboard: {e}. On macOS, allow Swoop in System Settings › Privacy & Security › Accessibility.")
-                });
+                let mut device = open_device(&cfg);
                 let mut worker_cfg = cfg;
                 while let Ok(job) = rx.recv() {
-                    let result = match enigo.as_mut() {
-                        Ok(e) => Worker { enigo: e, typer: typer.as_mut(), cfg: &mut worker_cfg, control: &control, pointer: Duration::ZERO }.run(&job.action),
+                    let result = match device.as_mut() {
+                        Ok((d, typer)) => Worker {
+                            enigo: d.as_mut(),
+                            typer: typer.as_mut(),
+                            cfg: &mut worker_cfg,
+                            control: &control,
+                            pointer: Duration::ZERO,
+                        }
+                        .run(&job.action),
                         Err(msg) => Err(msg.clone()),
                     };
                     let _ = job.reply.send(result);
@@ -141,7 +177,7 @@ fn typer(_: &InputConfig) -> Option<Typer> {
 }
 
 struct Worker<'a> {
-    enigo: &'a mut Enigo,
+    enigo: &'a mut dyn Device,
     typer: Option<&'a mut Typer>,
     cfg: &'a mut InputConfig,
     control: &'a Control,
@@ -380,6 +416,9 @@ impl Worker<'_> {
                     // Chunk long text so the takeover monitor keeps seeing it as ours.
                     let chars: Vec<char> = line.chars().collect();
                     for chunk in chars.chunks(64) {
+                        if self.control.is_cancelled() {
+                            return Err("the person stopped Swoop".into());
+                        }
                         let s: String = chunk.iter().collect();
                         self.control.mark_agent_input(
                             Duration::from_millis(400 + 15 * s.len() as u64),

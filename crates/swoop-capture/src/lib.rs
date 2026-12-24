@@ -11,6 +11,9 @@
 //! Frames stay in memory only. They are downscaled and JPEG-encoded just before
 //! being sent, and never written to disk.
 
+#[cfg(all(unix, not(target_os = "macos")))]
+mod hyprland;
+
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -33,7 +36,19 @@ pub trait Grabber {
 /// Builds a [`Grabber`] on the capture thread (platform capture handles are often not `Send`).
 pub type GrabberFactory = Arc<dyn Fn() -> Result<Box<dyn Grabber>, String> + Send + Sync>;
 
-/// Captures one monitor with `xcap` (macOS, Windows, Linux X11/Wayland).
+/// The best way to capture this session's screen: `grim` on Hyprland, `xcap` elsewhere.
+/// `index`: position in the monitor list; `None` = the main monitor.
+pub fn screen_grabber(index: Option<usize>) -> GrabberFactory {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if swoop_hyprland::available() {
+        return Arc::new(move || {
+            Ok(Box::new(hyprland::GrimGrabber::new(index)?) as Box<dyn Grabber>)
+        });
+    }
+    XcapGrabber::factory(index)
+}
+
+/// Captures one monitor with `xcap` (macOS, Windows, Linux X11).
 pub struct XcapGrabber {
     monitor: xcap::Monitor,
 }

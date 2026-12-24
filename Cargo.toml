@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/swoop-core",
     "crates/swoop-providers",
+    "crates/swoop-hyprland",
     "crates/swoop-capture",
     "crates/swoop-input",
     "crates/swoop-safety",
@@ -16,6 +17,7 @@ members = [
 default-members = [
     "crates/swoop-core",
     "crates/swoop-providers",
+    "crates/swoop-hyprland",
     "crates/swoop-capture",
     "crates/swoop-input",
     "crates/swoop-safety",
@@ -36,6 +38,7 @@ authors = ["Swoop contributors"]
 [workspace.dependencies]
 swoop-core = { path = "crates/swoop-core" }
 swoop-providers = { path = "crates/swoop-providers" }
+swoop-hyprland = { path = "crates/swoop-hyprland" }
 swoop-capture = { path = "crates/swoop-capture" }
 swoop-input = { path = "crates/swoop-input" }
 swoop-safety = { path = "crates/swoop-safety" }
@@ -60,6 +63,10 @@ xcap = "0.10"
 enigo = "0.6"
 x11rb = "0.13"
 xkeysym = "0.2"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+rustix = { version = "1", features = ["event", "fs"] }
 atspi = { version = "0.30", default-features = false, features = ["connection", "proxies", "tokio"] }
 device_query = "4"
 keyring = "4"

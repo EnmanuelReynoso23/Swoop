@@ -66,6 +66,11 @@ pub struct Settings {
     pub confirm: String,
     pub confirm_seconds: u64,
     pub takeover_resume_ms: u64,
+    /// A password manager command that types a saved login into the field under
+    /// {x},{y} (`swoop mcp` then offers `fill_secret`). A list: the program and its
+    /// arguments, with {entry}, {field} (username, password or code), {x} and {y}.
+    /// The command must never print the secret. Empty: off.
+    pub secret_command: Vec<String>,
 
     // UI
     pub hotkey: String,
@@ -115,6 +120,7 @@ impl Default for Settings {
             confirm: "countdown".into(),
             confirm_seconds: 3,
             takeover_resume_ms: 2000,
+            secret_command: Vec::new(),
             hotkey: "CommandOrControl+Shift+Space".into(),
             overlay_color: "#3b82f6".into(),
             overlay_text_color: "#ffffff".into(),

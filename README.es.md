@@ -114,8 +114,9 @@ entorno tienen prioridad: `SWOOP_PROVIDER`, `SWOOP_MODEL`, `SWOOP_BASE_URL`,
   **Grabación de pantalla** y **Accesibilidad**.
 - **Windows:** Windows no deja que una app normal controle apps que corren como
   administrador. Para esas, ejecuta Swoop como administrador.
-- **Linux:** X11 funciona completo. Wayland es experimental (captura por PipeWire, input
-  por libei). En Linux el overlay no se puede ocultar de la captura, así que se le pide al
+- **Linux:** X11 funciona completo, y también **Hyprland** en Wayland (necesita `grim` y
+  tu usuario en el grupo `input`; mira la [guía](docs/es/linux.md)). En otros escritorios
+  Wayland, Swoop solo maneja ventanas XWayland. En Linux el overlay no se puede ocultar de la captura, así que se le pide al
   modelo que ignore el panel de Swoop. Sin un gestor de ventanas con compositor, el
   overlay pasa a ser una pequeña ventana de estado.
 

@@ -17,5 +17,8 @@ fast_image_resize.workspace = true
 jpeg-encoder.workspace = true
 xcap.workspace = true
 
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+swoop-hyprland.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

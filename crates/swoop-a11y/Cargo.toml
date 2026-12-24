@@ -16,3 +16,4 @@ futures.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 atspi.workspace = true
+swoop-hyprland.workspace = true

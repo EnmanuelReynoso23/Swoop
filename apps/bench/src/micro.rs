@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use swoop_capture::{diff, downscale, encode_frame, thumbnail, Encoding, Grabber, XcapGrabber};
+use swoop_capture::{diff, downscale, encode_frame, screen_grabber, thumbnail, Encoding};
 use swoop_core::{Action, Control, Executor, MouseButton, Point};
 use swoop_input::{EnigoExecutor, InputConfig, DEFAULT_REPEAT_KEY_GAP_MS};
 
@@ -89,7 +89,7 @@ pub fn run(root: &Path, opts: &MicroOptions) -> Result<MicroResult, String> {
         app.expect("shown", Duration::from_secs(5))?;
     }
 
-    let mut grabber = XcapGrabber::new(None)?;
+    let mut grabber = screen_grabber(None)()?;
     let mut img = None;
     let mut grabs = Vec::new();
     let mut size = (0, 0);

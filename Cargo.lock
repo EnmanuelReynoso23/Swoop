@@ -4555,6 +4555,7 @@ dependencies = [
  "atspi",
  "futures",
  "swoop-core",
+ "swoop-hyprland",
  "tokio",
  "tracing",
 ]
@@ -4586,6 +4587,7 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "swoop-core",
+ "swoop-hyprland",
  "tokio",
  "tracing",
  "xcap",
@@ -4643,15 +4645,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "swoop-hyprland"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "swoop-core",
+]
+
+[[package]]
 name = "swoop-input"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "device_query",
  "enigo",
+ "rustix 1.1.6",
  "swoop-core",
+ "swoop-hyprland",
  "tokio",
  "tracing",
+ "wayland-client",
+ "wayland-protocols-misc",
+ "wayland-protocols-wlr",
  "x11rb",
  "xkeysym",
 ]
@@ -4686,6 +4702,7 @@ dependencies = [
  "swoop-a11y",
  "swoop-capture",
  "swoop-core",
+ "swoop-hyprland",
  "swoop-input",
  "swoop-providers",
  "swoop-safety",
@@ -5769,6 +5786,19 @@ dependencies = [
  "bitflags",
  "wayland-backend",
  "wayland-client",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-misc"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
+dependencies = [
+ "bitflags",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
 ]
 

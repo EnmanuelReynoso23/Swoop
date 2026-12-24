@@ -7,12 +7,16 @@
 //!   declines a pending confirmation.
 
 mod executor;
+#[cfg(all(unix, not(target_os = "macos")))]
+pub mod hyprland;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod keymap;
 mod keys;
 mod monitor;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod x11;
 
-pub use executor::{EnigoExecutor, InputConfig, DEFAULT_REPEAT_KEY_GAP_MS};
+pub use executor::{probe, EnigoExecutor, InputConfig, DEFAULT_REPEAT_KEY_GAP_MS};
 
 pub use keys::to_enigo_key;
 pub use monitor::{spawn_monitor, MonitorConfig, MonitorHandle, MonitorLogic, Signal};

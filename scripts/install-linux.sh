@@ -199,7 +199,8 @@ Next:
   2. Try it:   swoop -p gemini "open the calculator and compute 17% of 2380"
   3. Or open "Swoop" from your applications menu and press Ctrl+Shift+Space.
 
-If `swoop doctor` says Wayland, log out and choose an X11 session on the login
+On Hyprland, install grim and add yourself to the "input" group.
+If `swoop doctor` marks the session with an x (another Wayland desktop), log out and choose an X11 session on the login
 screen for full control: "Ubuntu on Xorg", or "Plasma (X11)" on KDE Plasma 6
 (on Arch/CachyOS install it first: sudo pacman -S plasma-x11-session).
 EOF

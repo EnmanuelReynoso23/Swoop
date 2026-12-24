@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use swoop_capture::{encode_frame, Encoding, Grabber, XcapGrabber};
+use swoop_capture::{encode_frame, screen_grabber, Encoding};
 use swoop_core::{CoordMode, Grounder, Rect, UiElement};
 use swoop_providers::ProviderSpec;
 
@@ -183,7 +183,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<GroundResult, String> {
     eprintln!("grounder: {}", grounder.id());
 
     // One screenshot, encoded the way Swoop sends it. It stays in memory.
-    let mut grabber = XcapGrabber::new(None)?;
+    let mut grabber = screen_grabber(None)()?;
     let (img, monitor) = grabber.grab()?;
     let frame = encode_frame(
         1,

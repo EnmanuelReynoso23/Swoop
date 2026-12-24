@@ -47,6 +47,8 @@ pub struct Sample {
     pub pointer: (i32, i32),
     pub button_down: bool,
     pub esc_down: bool,
+    /// Read from the hardware, so Swoop's own keys cannot be in it.
+    pub physical: bool,
     pub at: Instant,
 }
 
@@ -79,7 +81,7 @@ impl MonitorLogic {
         // --- Esc: one press declines a confirmation, two stop the task ---------
         let esc_edge = s.esc_down && !self.esc_was_down;
         self.esc_was_down = s.esc_down;
-        if esc_edge && !synthetic {
+        if esc_edge && (s.physical || !synthetic) {
             if control.decision_pending() {
                 control.decide(false);
                 self.last_esc = None;
@@ -151,6 +153,10 @@ pub fn spawn_monitor<F>(
 where
     F: Fn(Signal) + Send + 'static,
 {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if swoop_hyprland::available() {
+        return spawn_evdev_monitor(control, cfg, on_signal);
+    }
     // Probe on this thread so failures are reported to the caller.
     if DeviceState::checked_new().is_none() {
         return Err(
@@ -174,6 +180,7 @@ where
                     pointer: mouse.coords,
                     button_down: mouse.button_pressed.iter().any(|b| *b),
                     esc_down,
+                    physical: false,
                     at: Instant::now(),
                 };
                 let signal = logic.step(sample, &control);
@@ -181,6 +188,55 @@ where
                     on_signal(signal);
                 }
                 thread::sleep(Duration::from_millis(10));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(MonitorHandle { stop })
+}
+
+/// The same on Hyprland: the devices come from the kernel and the pointer from the
+/// compositor. Sleeps until the person touches something.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn spawn_evdev_monitor<F>(
+    control: Arc<Control>,
+    cfg: MonitorConfig,
+    on_signal: F,
+) -> Result<MonitorHandle, String>
+where
+    F: Fn(Signal) + Send + 'static,
+{
+    let mut watch = crate::hyprland::EvdevWatch::open()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    thread::Builder::new()
+        .name("swoop-monitor".into())
+        .spawn(move || {
+            let mut logic = MonitorLogic::new(cfg);
+            while !stop2.load(Ordering::SeqCst) {
+                // Swoop moving the pointer, or waiting to resume, needs a close look.
+                let busy = control.agent_input_active() || control.is_paused();
+                let wait = Duration::from_millis(if busy { 20 } else { 250 });
+                let mut changes = watch.wait(wait);
+                changes.push((watch.esc_down, watch.button_down));
+                let Ok(pointer) = swoop_hyprland::cursor() else {
+                    thread::sleep(Duration::from_millis(250));
+                    continue;
+                };
+                // A fast mouse sends up to 1000 events per second: take them in groups.
+                thread::sleep(Duration::from_millis(8));
+                for (esc_down, button_down) in changes {
+                    let sample = Sample {
+                        pointer,
+                        button_down,
+                        esc_down,
+                        physical: true,
+                        at: Instant::now(),
+                    };
+                    let signal = logic.step(sample, &control);
+                    if signal != Signal::None {
+                        on_signal(signal);
+                    }
+                }
             }
         })
         .map_err(|e| e.to_string())?;
@@ -203,6 +259,7 @@ mod tests {
             pointer: p,
             button_down: false,
             esc_down: false,
+            physical: false,
             at,
         }
     }
@@ -275,6 +332,7 @@ mod tests {
         let mut m = MonitorLogic::new(MonitorConfig::default());
         let esc = |down: bool, ms: u64| Sample {
             esc_down: down,
+            physical: false,
             ..sample((0, 0), clock.at(ms))
         };
 

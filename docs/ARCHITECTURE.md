@@ -7,6 +7,7 @@ command line and the desktop app share exactly the same code.
 crates/
   swoop-core/        the agent loop, the action schema, prompts, control (no I/O)
   swoop-providers/   model APIs: Anthropic and OpenAI-compatible, streaming; keys; sign-in
+  swoop-hyprland/    asks Hyprland for monitors, the active window and the pointer
   swoop-capture/     continuous screen capture and "has the screen settled?"
   swoop-input/       mouse and keyboard, and the watcher for takeover and Esc Esc
   swoop-safety/      rules that block or ask before risky actions
