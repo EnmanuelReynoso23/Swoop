@@ -109,8 +109,10 @@ secret_command = ["mi-boveda", "poner", "{entry}", "{field}", "--en", "{x},{y}"]
 ```
 
 Aparece la herramienta `fill_secret`. La IA dice qué cuenta y qué campo (`username`,
-`password` o `code`), y tu gestor escribe el valor; ni Swoop ni la IA lo ven. El
+`password`, `new_password` o `code`), y tu gestor escribe el valor; ni Swoop ni la IA lo ven. El
 comando debe comprobar que la página es la de esa cuenta y no imprimir nunca la clave.
+En [`contrib/boveda`](../../contrib/boveda) hay uno listo, sobre KeePassXC, que también
+sirve para cambiar contraseñas.
 
 En Claude Desktop, agrégalo en su archivo de configuración de MCP:
 

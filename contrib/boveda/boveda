@@ -1,0 +1,505 @@
+#!/usr/bin/env -S python3 -I
+"""Bóveda de contraseñas para que una IA entre a sitios sin ver las claves.
+
+Uso (ningún comando para la IA imprime una contraseña):
+  boveda lista
+  boveda crear  SITIO --usuario U --url https://...   genera y guarda la clave
+  boveda guardar SITIO --usuario U --url https://...  el dueño escribe la suya en una ventana
+  boveda poner  SITIO usuario|clave|codigo --tab N [--selector CSS]
+  boveda poner  SITIO usuario|clave|codigo --pantalla X,Y   por teclado, sin extensión:
+                      Chrome delante y X,Y el campo VACÍO (coordenadas de hyprctl)
+  boveda correo --de microsoft.com [--minutos 10] [--esperar 60]
+                      busca en tu correo el código que acaba de llegar
+  boveda preparar-cambio SITIO [--largo 24] [--sin-simbolos]   guarda una clave NUEVA aparte
+  boveda poner SITIO nueva --pantalla X,Y      la escribe (en "nueva" y en "repetir")
+  boveda confirmar-cambio SITIO    solo cuando ya se entró con la nueva; guarda la anterior
+  boveda cancelar-cambio SITIO     la página no la aceptó: todo queda como estaba
+  boveda importar ARCHIVO.csv      claves exportadas de Chrome; no enseña ninguna
+  boveda guardar-codigo SITIO --tab N   guarda la clave de códigos que enseña la página
+Para el dueño:
+  boveda abrir      abre la bóveda en KeePassXC
+  boveda maestra    enseña la clave maestra en una ventana
+"""
+import argparse, base64, csv, datetime, email, email.policy, email.utils, hmac, html, http.client, imaplib, json, os, re
+import atexit, secrets, shutil, signal, socket, ssl, string, subprocess, sys, tempfile, time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+CASA = Path.home()
+# Ajustes propios, sin claves: db, llave y correo {servidor, usuario, archivo_clave}.
+AJUSTES = CASA / ".config/boveda/config.json"
+CONF = json.loads(AJUSTES.read_text()) if AJUSTES.exists() else {}
+DB = Path(os.environ.get("BOVEDA_DB") or CONF.get("db") or CASA / ".local/share/boveda/boveda.kdbx")
+LLAVE = os.environ.get("BOVEDA_LLAVE") or CONF.get("llave") or "boveda"
+REGISTRO = CASA / ".local/state/boveda/uso.log"
+SOCK = os.environ.get("BOVEDA_SOCK", str(CASA / ".local/share/navegador-local/s.sock"))
+os.umask(0o077)
+
+
+def salir(m):
+    sys.exit("boveda: " + m)
+
+
+def anotar(accion, sitio):
+    REGISTRO.parent.mkdir(parents=True, exist_ok=True)
+    with REGISTRO.open("a") as f:
+        f.write(f"{datetime.datetime.now():%Y-%m-%d %I:%M:%S %p}  {accion}  {sitio}\n")
+
+
+def maestra():
+    r = subprocess.run(["secret-tool", "lookup", "app", LLAVE], capture_output=True, text=True)
+    if r.returncode or not r.stdout:
+        salir("el llavero está cerrado o no tiene la clave maestra")
+    return r.stdout
+
+
+def kp(orden, *args, entrada=""):
+    """El último argumento de una entrada va como /nombre: sin la barra, KeePassXC busca
+    también en la papelera."""
+    r = subprocess.run(["keepassxc-cli", orden, "-q", *args], input=maestra() + "\n" + entrada,
+                       capture_output=True, text=True, env={**os.environ, "LC_ALL": "C.UTF-8"})
+    return r.returncode, r.stdout, r.stderr.strip()
+
+
+def campo(sitio, nombre):
+    c, out, err = kp("show", "-s", "-a", nombre, str(DB), "/" + sitio)
+    if c:
+        salir(f"no pude leer '{sitio}': {err}")
+    return out.rstrip("\n")
+
+
+def nueva_clave(n=24, simbolos="!#%+-_=?"):
+    todo = string.ascii_letters + string.digits + simbolos
+    while True:
+        p = "".join(secrets.choice(todo) for _ in range(n))
+        if (any(x.islower() for x in p) and any(x.isupper() for x in p)
+                and any(x.isdigit() for x in p) and (not simbolos or any(x in simbolos for x in p))):
+            return p
+
+
+def revisar_url(u):
+    p = urlsplit(u)
+    if p.scheme != "https" or not p.hostname or "." not in p.hostname:
+        salir("la dirección debe ser https://sitio")
+    return u
+
+
+def agregar(a, clave):
+    if not a.sitio or "/" in a.sitio or a.sitio.startswith("-"):
+        salir("nombre de sitio no válido")
+    c, _, err = kp("add", "-u", a.usuario, "--url", revisar_url(a.url), "-p", str(DB), "/" + a.sitio,
+                   entrada=clave + "\n")
+    if c:
+        salir(f"no se guardó '{a.sitio}': {err}")
+    if campo(a.sitio, "Password") != clave:
+        salir("la clave guardada no coincide; no la uses")
+    anotar("guardada", a.sitio)
+    print(f"Guardada: {a.sitio} ({a.usuario})")
+
+
+def lista(_):
+    c, out, err = kp("ls", str(DB))
+    if c:
+        salir(err)
+    for s in out.splitlines():
+        if s and s != "[empty]" and not s.endswith("/"):
+            print(f"{s}\t{campo(s, 'UserName')}\t{campo(s, 'URL')}")
+
+
+def guardar(a):
+    r = subprocess.run(["zenity", "--password", "--title", f"Contraseña de {a.sitio}"],
+                       capture_output=True, text=True)
+    if r.returncode or not r.stdout.strip("\n"):
+        salir("cancelado")
+    agregar(a, r.stdout.rstrip("\n"))
+
+
+# La comprobación del dominio va en el mismo script que escribe: si la pestaña
+# cambia de página entre medias, no se escribe nada.
+# La extensión anota los primeros 60 caracteres de cada orden: el comentario
+# inicial los ocupa para que nunca alcance la clave.
+JS = """/* boveda: escribe un dato guardado en la pagina, sin devolverlo ni mostrarlo */(()=>{const d=%s;const h=location.hostname;
+if(location.protocol!=='https:'||!d.h.some(x=>h===x||h.endsWith('.'+x)))return 'BOVEDA_DOMINIO '+h;
+const v=e=>e.offsetParent!==null&&!e.disabled&&!e.readOnly;
+const e=[...document.querySelectorAll(d.s)].filter(v);
+if(!e.length)return 'BOVEDA_SINCAMPO';
+if(d.k&&e.some(x=>x.type!=='password'))return 'BOVEDA_NOESCLAVE';
+const p=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+for(const x of d.k?e:e.slice(0,1)){x.focus();p.call(x,d.v);
+x.dispatchEvent(new Event('input',{bubbles:true}));x.dispatchEvent(new Event('change',{bubbles:true}))}
+return 'BOVEDA_OK '+(d.k?e.length:1)})()"""
+SELECTOR = {
+    "usuario": "input[autocomplete=username],input[type=email],input[name*=email i],input[name*=user i],input[name*=login i]",
+    "clave": "input[type=password]",
+    "nueva": "input[autocomplete=new-password]",
+    "codigo": "input[autocomplete=one-time-code],input[name*=code i],input[name*=otp i]",
+}
+
+
+class Local(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(60)
+        self.sock.connect(SOCK)
+
+
+SUFIJO = " (codigos)"
+NUEVA = " (nueva)"
+ANTERIOR = " (anterior)"
+
+
+def totp(clave, momento=None):
+    """Código de seis dígitos de RFC 6238 (SHA-1, 30 segundos)."""
+    k = base64.b32decode(clave.upper() + "=" * (-len(clave) % 8))
+    h = hmac.new(k, int((time.time() if momento is None else momento) // 30).to_bytes(8, "big"), "sha1").digest()
+    o = h[-1] & 15
+    return f"{(int.from_bytes(h[o:o + 4], 'big') & 0x7FFFFFFF) % 10**6:06d}"
+
+
+def dominios(sitio):
+    """El dominio del sitio y los que diga la nota 'dominios: a.com b.com'."""
+    host = urlsplit(campo(sitio, "URL")).hostname or salir("el sitio no tiene dirección")
+    extra = re.search(r"^dominios:(.*)$", campo(sitio, "Notes"), re.M)
+    return [host.removeprefix("www.")] + [x for x in (extra[1].split() if extra else []) if "." in x]
+
+
+def navegador(tab, js):
+    cuerpo = json.dumps({"name": "javascript_tool", "args": {
+        "action": "javascript_exec", "tabId": tab, "text": js}})
+    try:
+        c = Local("l")
+        c.request("POST", "/", cuerpo.encode())
+        return c.getresponse().read().decode()
+    except OSError:
+        salir("el navegador local no está abierto")
+
+
+LEER = """/* boveda: busca la clave de codigos que ensena la pagina de alta de dos pasos */(()=>{const d=%s;const h=location.hostname;
+if(location.protocol!=='https:'||!d.some(x=>h===x||h.endsWith('.'+x)))return 'BOVEDA_DOMINIO';
+const t=document.body.innerText+' '+[...document.querySelectorAll('input')].map(e=>e.value).join(' ');
+const m=[...new Set((t.match(/\\b(?:[a-zA-Z2-7]{4}[ -]?){3,15}[a-zA-Z2-7]{1,4}\\b/g)||[]).map(x=>x.replace(/[ -]/g,'')).filter(x=>/^[a-z2-7]+$/.test(x)||/^[A-Z2-7]+$/.test(x)).filter(x=>/[2-7]/.test(x)&&x.length>=16))];
+return 'BOVEDA_LEIDO '+m.join(',')+' FIN'})()"""
+
+
+def guardar_codigo(a):
+    r = navegador(a.tab, LEER % json.dumps(dominios(a.sitio)))
+    m = re.search(r"BOVEDA_LEIDO ([A-Za-z2-7,]*) FIN", r)
+    if not m:
+        salir("la pestaña no es de ese sitio")
+    claves = [x for x in m[1].split(",") if x]
+    if len(claves) != 1:
+        salir(f"esperaba una clave de códigos en la página y hay {len(claves)}")
+    nombre = a.sitio + SUFIJO
+    if kp("show", "-a", "Title", str(DB), "/" + nombre)[0] == 0:
+        salir("ya tiene una clave de códigos; si cambió, bórrala antes en KeePassXC")
+    totp(claves[0])
+    c, _, err = kp("add", "-u", a.sitio, "--url", campo(a.sitio, "URL"), "-p", str(DB), "/" + nombre,
+                   entrada=claves[0].upper() + "\n")
+    if c or campo(nombre, "Password") != claves[0].upper():
+        salir(f"no se guardó la clave de códigos: {err}")
+    anotar("codigos guardados", a.sitio)
+    print(f"Códigos de dos pasos guardados: {a.sitio}")
+
+
+def existe(nombre):
+    return kp("show", "-a", "Title", str(DB), "/" + nombre)[0] == 0
+
+
+def escribir(nombre, usuario, url, clave):
+    """Crea o actualiza una entrada y comprueba que quedó bien."""
+    if existe(nombre):
+        c, _, err = kp("edit", "-p", str(DB), "/" + nombre, entrada=clave + "\n")
+    else:
+        c, _, err = kp("add", "-u", usuario, "--url", url, "-p", str(DB), "/" + nombre, entrada=clave + "\n")
+    if c or campo(nombre, "Password") != clave:
+        salir(f"no se guardó '{nombre}': {err}")
+
+
+def preparar_cambio(a):
+    if existe(a.sitio + NUEVA):
+        salir("ya hay un cambio a medias: confírmalo o cancélalo antes")
+    if not 12 <= a.largo <= 64:
+        salir("el largo va de 12 a 64")
+    clave = nueva_clave(a.largo, "" if a.sin_simbolos else "!#%+-_=?")
+    escribir(a.sitio + NUEVA, campo(a.sitio, "UserName"), campo(a.sitio, "URL"), clave)
+    anotar("cambio preparado", a.sitio)
+    print(f"Clave nueva guardada aparte: {a.sitio}. La actual sigue igual.")
+
+
+def confirmar_cambio(a):
+    # Primero la anterior a salvo, después la nueva en su sitio, y al final se quita la copia.
+    nueva, vieja = campo(a.sitio + NUEVA, "Password"), campo(a.sitio, "Password")
+    usuario, url = campo(a.sitio, "UserName"), campo(a.sitio, "URL")
+    if vieja != nueva:
+        escribir(a.sitio + ANTERIOR, usuario, url, vieja)
+    escribir(a.sitio, usuario, url, nueva)
+    kp("rm", str(DB), "/" + a.sitio + NUEVA)
+    anotar("cambio confirmado", a.sitio)
+    print(f"Clave cambiada: {a.sitio}. La anterior queda en '{a.sitio}{ANTERIOR}'.")
+
+
+def cancelar_cambio(a):
+    if not existe(a.sitio + NUEVA):
+        salir("no hay ningún cambio a medias")
+    kp("rm", str(DB), "/" + a.sitio + NUEVA)  # va a la papelera de KeePassXC
+    anotar("cambio cancelado", a.sitio)
+    print(f"Cambio cancelado: {a.sitio}. La clave de antes sigue igual.")
+
+
+def importar(a):
+    """CSV de Chrome (name,url,username,password). Lo que ya esté en la bóveda no se toca."""
+    hechas = saltadas = 0
+    with open(a.archivo, newline="", encoding="utf-8-sig") as f:
+        for fila in csv.DictReader(f):
+            url, usuario, clave = (fila.get(k) or "" for k in ("url", "username", "password"))
+            host = urlsplit(url).hostname or ""
+            if not url.startswith("https://") or "." not in host or not clave or "\n" in clave:
+                saltadas += 1
+                continue
+            base = host.removeprefix("www.")
+            nombre, n = base, 2
+            while existe(nombre) and campo(nombre, "UserName") != usuario:
+                nombre, n = f"{base} {n}", n + 1
+            if existe(nombre):
+                saltadas += 1
+                continue
+            escribir(nombre, usuario, url, clave)
+            hechas += 1
+    anotar(f"importadas {hechas}", "csv")
+    print(f"Importadas: {hechas}. Saltadas (repetidas, sin https o sin clave): {saltadas}.")
+    print("El CSV tiene las claves a la vista: bórralo ya.")
+
+
+def orden(*c, **k):
+    r = subprocess.run(c, capture_output=True, text=True, timeout=10, **k)
+    if r.returncode:
+        salir(f"falló {c[0]}; no escribí nada")
+    return r.stdout
+
+
+def encender_teclado():
+    """Un ydotoold propio mientras dura la orden, si no hay otro encendido."""
+    if os.environ.get("YDOTOOL_SOCKET") and Path(os.environ["YDOTOOL_SOCKET"]).exists():
+        return
+    d = tempfile.mkdtemp(prefix="boveda-", dir=os.environ.get("XDG_RUNTIME_DIR"))
+    sock = d + "/y.sock"
+    pr = subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "ydotoold", "--socket-path=" + sock], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def apagar():
+        pr.terminate()
+        pr.wait(5)
+        shutil.rmtree(d, ignore_errors=True)
+    atexit.register(apagar)
+    os.environ["YDOTOOL_SOCKET"] = sock
+    for _ in range(40):
+        if Path(sock).exists():
+            break
+        time.sleep(0.05)
+    else:
+        salir("no encendió ydotoold; no escribí nada")
+    time.sleep(1)  # lo que tarda el escritorio en ver el teclado nuevo
+
+
+def teclas(*t):
+    orden("ydotool", "key", *t)
+    time.sleep(0.4)
+
+
+def copiado(*t):
+    """Lo que copian esas teclas, o None si no copian nada."""
+    marca = "boveda-" + secrets.token_hex(8)
+    subprocess.run(["wl-copy", "-t", "text/plain"], input=marca, text=True, timeout=10,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.3)
+    teclas(*t)
+    r = orden("wl-paste", "-n")
+    return None if r == marca else r
+
+
+def por_pantalla(a, hosts, valor):
+    """Escribe con el teclado. Nada de esto muestra el valor ni lo copia."""
+    m = re.fullmatch(r"(\d{1,5}),(\d{1,5})", a.pantalla) or salir("--pantalla es X,Y")
+
+    def chrome():
+        v = json.loads(orden("hyprctl", "activewindow", "-j"))
+        if v.get("class") != "google-chrome":
+            salir("Chrome no está delante; no escribí nada")
+        return v["address"]
+
+    ventana = chrome()
+    encender_teclado()
+    teclas("29:1", "38:1", "38:0", "29:0")  # Ctrl+L
+    u = urlsplit(copiado("29:1", "30:1", "30:0", "46:1", "46:0", "29:0") or "")
+    h = u.hostname or ""
+    if u.scheme != "https" or not any(h == x or h.endswith("." + x) for x in hosts):
+        anotar("RECHAZADA:dominio", a.sitio)
+        salir(f"la página no es de {' ni '.join(hosts)}; no escribí nada")
+    orden("hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {m[1]}, y = {m[2]} }})")
+    time.sleep(0.3)
+    orden("ydotool", "click", "0xC0")
+    time.sleep(0.6)
+    # Un campo vacío no copia nada; la barra de direcciones o el texto de la página, sí.
+    if copiado("29:1", "30:1", "30:0", "46:1", "46:0", "29:0") is not None:
+        salir("ahí no hay un campo vacío; no escribí nada")
+    if chrome() != ventana:
+        salir("cambió la ventana; no escribí nada")
+    orden("wtype", "-", input=valor)
+    anotar("puesta por pantalla:" + a.campo, a.sitio)
+    print(f"Escrito: {a.campo} de {a.sitio}")
+
+
+def poner(a):
+    hosts = dominios(a.sitio)
+    if a.campo == "codigo":
+        if 30 - time.time() % 30 < 4:
+            time.sleep(4)  # para no escribir un código a punto de vencer
+        valor = totp(campo(a.sitio + SUFIJO, "Password"))
+    elif a.campo == "nueva":
+        valor = campo(a.sitio + NUEVA, "Password")
+    else:
+        valor = campo(a.sitio, "UserName" if a.campo == "usuario" else "Password")
+    if a.pantalla:
+        return por_pantalla(a, hosts, valor)
+    datos = json.dumps({"h": hosts, "s": a.selector or SELECTOR[a.campo], "v": valor, "k": a.campo in ("clave", "nueva")})
+    r = navegador(a.tab, JS % datos)
+    if "BOVEDA_OK" in r:
+        anotar("puesta:" + a.campo, a.sitio)
+        print(f"Puesto: {a.campo} de {a.sitio}")
+    elif "BOVEDA_DOMINIO" in r:
+        anotar("RECHAZADA:dominio", a.sitio)
+        salir(f"la pestaña no es de {' ni '.join(hosts)}; no escribí nada")
+    elif "BOVEDA_SINCAMPO" in r:
+        salir("no encontré el campo en la página")
+    elif "BOVEDA_NOESCLAVE" in r:
+        salir("ese campo no es de contraseña; no escribí nada")
+    else:
+        salir("el navegador no confirmó; revisa la página")  # sin enseñar la respuesta
+
+
+CODIGO = re.compile(r"(?<![\w#./=&-])(\d{4,8}|\d{3}[ -]\d{3})(?![\w/=&-])")
+PISTA = re.compile(r"c[oó]digo|code|verific|security|seguridad|passcode|PIN\b", re.I)
+
+
+def texto_de(m):
+    parte = m.get_body(preferencelist=("plain", "html"))
+    if parte is None:
+        return ""
+    t = parte.get_content()
+    if parte.get_content_type() == "text/html":
+        t = re.sub(r"(?is)<(style|script|head)\b.*?</\1>", " ", t)
+        t = html.unescape(re.sub(r"<[^>]+>", " ", t))
+    return re.sub(r"https?://\S+", " ", t)
+
+
+def buscar_codigo(t):
+    """El número más cercano después de una palabra como 'código'."""
+    mejor = None
+    for n in CODIGO.finditer(t):
+        antes = [x.end() for x in PISTA.finditer(t, max(0, n.start() - 160), n.start())]
+        if antes and (mejor is None or n.start() - antes[-1] < mejor[0]):
+            mejor = (n.start() - antes[-1], re.sub(r"\D", "", n.group()))
+    return mejor and mejor[1]
+
+
+def correo(a):
+    dominio = a.de.lower().lstrip("@")
+    if "." not in dominio:
+        salir("indica el dominio del remitente, por ejemplo microsoft.com")
+    c = CONF.get("correo") or salir(f"falta 'correo' en {AJUSTES}")
+    clave = Path(c["archivo_clave"]).expanduser().read_text().strip()
+    desde = time.time() - a.minutos * 60
+    fin = time.time() + a.esperar
+    with imaplib.IMAP4_SSL(c["servidor"], 993, ssl_context=ssl.create_default_context(), timeout=40) as i:
+        i.login(c["usuario"], clave)
+        while True:
+            for carpeta in ("INBOX", "INBOX.Junk"):
+                if i.select(carpeta, readonly=True)[0] != "OK":
+                    continue
+                dia = time.strftime("%d-%b-%Y", time.gmtime(desde - 86400))
+                ids = i.search(None, "SINCE", dia, "FROM", f'"{dominio}"')[1][0].split()
+                for n in reversed(ids[-8:]):
+                    d = i.fetch(n, "(INTERNALDATE BODY.PEEK[])")[1][0]
+                    if time.mktime(imaplib.Internaldate2tuple(d[0])) < desde:
+                        continue
+                    m = email.message_from_bytes(d[1], policy=email.policy.default)
+                    dir_ = email.utils.parseaddr(str(m["From"]))[1].lower().rpartition("@")[2]
+                    if dir_ != dominio and not dir_.endswith("." + dominio):
+                        continue
+                    cod = buscar_codigo(texto_de(m)) or buscar_codigo(str(m["Subject"]) + " ")
+                    print(f"De: {dir_}\nAsunto: {m['Subject']}\nCodigo: {cod or 'no encontrado'}")
+                    return
+            if time.time() >= fin:
+                salir(f"no ha llegado correo de {dominio}")
+            time.sleep(5)
+
+
+def abrir(_):
+    p = subprocess.Popen(["keepassxc", "--pw-stdin", str(DB)], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    p.stdin.write((maestra() + "\n").encode())
+    p.stdin.close()
+    print("Bóveda abierta en KeePassXC")
+
+
+def ver_maestra(_):
+    subprocess.run(["zenity", "--text-info", "--title", "Clave maestra: anótala en papel",
+                    "--width=460", "--height=160"], input=maestra() + "\n", text=True)
+
+
+def iniciar(_):
+    if DB.exists():
+        salir("la bóveda ya existe")
+    m = "-".join("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(5)) for _ in range(6))
+    r = subprocess.run(["keepassxc-cli", "db-create", "-q", "-p", str(DB)], input=f"{m}\n{m}\n",
+                       capture_output=True, text=True)
+    if r.returncode:
+        salir(r.stderr.strip())
+    r = subprocess.run(["secret-tool", "store", "--label=Bóveda de contraseñas", "app", LLAVE], input=m, text=True)
+    if r.returncode:
+        DB.unlink()
+        salir("no pude guardar la clave maestra en el llavero")
+    print("Bóveda creada")
+
+
+INGLES = {"username": "usuario", "password": "clave", "code": "codigo", "new_password": "nueva"}  # como los llama Swoop
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    s = p.add_subparsers(dest="orden", required=True)
+    for n, f in (("lista", lista), ("abrir", abrir), ("maestra", ver_maestra), ("iniciar", iniciar)):
+        s.add_parser(n).set_defaults(f=f)
+    for n, f in (("crear", lambda a: agregar(a, nueva_clave())), ("guardar", guardar)):
+        x = s.add_parser(n)
+        x.add_argument("sitio"); x.add_argument("--usuario", required=True); x.add_argument("--url", required=True)
+        x.set_defaults(f=f)
+    x = s.add_parser("poner")
+    x.add_argument("sitio"); x.add_argument("campo", choices=list(SELECTOR), type=lambda v: INGLES.get(v, v))
+    g = x.add_mutually_exclusive_group(required=True)
+    g.add_argument("--tab", type=int); g.add_argument("--pantalla")
+    x.add_argument("--selector")
+    x.set_defaults(f=poner)
+    x = s.add_parser("guardar-codigo")
+    x.add_argument("sitio"); x.add_argument("--tab", type=int, required=True)
+    x.set_defaults(f=guardar_codigo)
+    for n, f in (("preparar-cambio", preparar_cambio), ("confirmar-cambio", confirmar_cambio),
+                 ("cancelar-cambio", cancelar_cambio)):
+        x = s.add_parser(n)
+        x.add_argument("sitio")
+        if f is preparar_cambio:
+            x.add_argument("--largo", type=int, default=24)
+            x.add_argument("--sin-simbolos", action="store_true")
+        x.set_defaults(f=f)
+    x = s.add_parser("importar")
+    x.add_argument("archivo"); x.set_defaults(f=importar)
+    x = s.add_parser("correo")
+    x.add_argument("--de", required=True); x.add_argument("--minutos", type=int, default=10)
+    x.add_argument("--esperar", type=int, default=0)
+    x.set_defaults(f=correo)
+    a = p.parse_args()
+    a.f(a)
+
+
+main()

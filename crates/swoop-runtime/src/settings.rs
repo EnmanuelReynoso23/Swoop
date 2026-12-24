@@ -68,7 +68,7 @@ pub struct Settings {
     pub takeover_resume_ms: u64,
     /// A password manager command that types a saved login into the field under
     /// {x},{y} (`swoop mcp` then offers `fill_secret`). A list: the program and its
-    /// arguments, with {entry}, {field} (username, password or code), {x} and {y}.
+    /// arguments, with {entry}, {field} (username, password, new_password or code), {x} and {y}.
     /// The command must never print the secret. Empty: off.
     pub secret_command: Vec<String>,
 

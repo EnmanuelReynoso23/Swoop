@@ -14,7 +14,7 @@ use swoop_core::Control;
 use tokio::process::Command;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
-const FIELDS: &[&str] = &["username", "password", "code"];
+const FIELDS: &[&str] = &["username", "password", "new_password", "code"];
 const MAX_ERROR: usize = 200;
 
 #[derive(Debug, PartialEq)]
@@ -41,7 +41,7 @@ impl Request {
     }
 
     pub fn is_password(&self) -> bool {
-        self.field == "password"
+        matches!(self.field.as_str(), "password" | "new_password")
     }
 }
 
@@ -108,7 +108,9 @@ pub fn tool() -> Value {
     json!({
         "name": "fill_secret",
         "description": "Sign in without seeing the password: the person's password manager types a \
-            saved username, password or one-time code into the field you point at. Prefer this over \
+            saved username, password or one-time code into the field you point at. new_password is the \
+            replacement it has ready while a password is being changed: type it in the new and the \
+            repeat fields. Prefer this over \
             type_text for any login, and never ask for a password in the chat. Leave the field \
             empty first. It refuses when the page is not the entry's own site; do not work around \
             that. Returns the screen afterwards.",
@@ -148,6 +150,8 @@ mod tests {
             assert!(request(bad, "password").is_err(), "{bad:?}");
         }
         assert!(request("site", "notes").is_err());
+        assert!(request("site", "new_password").unwrap().is_password());
+        assert!(!request("site", "code").unwrap().is_password());
     }
 
     #[test]

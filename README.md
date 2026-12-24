@@ -172,9 +172,11 @@ Set the command in `config.toml` and the `fill_secret` tool appears:
 secret_command = ["my-vault", "type", "{entry}", "{field}", "--at", "{x},{y}"]
 ```
 
-`{field}` is `username`, `password` or `code`, and `{x},{y}` is the field on the
+`{field}` is `username`, `password`, `new_password` or `code`, and `{x},{y}` is the field on the
 screen. The command types the secret itself. It must check that the page belongs to
 the entry, and never print the secret: its last error line is shown to the model.
+[`contrib/boveda`](contrib/boveda) is a ready-made one over KeePassXC, for Hyprland and
+Chrome, that can also change passwords.
 
 ## Status
 
